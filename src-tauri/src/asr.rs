@@ -457,15 +457,6 @@ impl Engine {
         matches!(self.recognizer.lock().as_deref(), Some(Recognizer::Whisper(w, _)) if w.rough_timings())
     }
 
-    /// Transcripción de fondo (fase 2 de Meets), con las marcas de tiempo de los tokens: espera a
-    /// que no haya ningún dictado grabando, esperando ni en marcha. Como no empieza un trozo mientras
-    /// se graba un dictado, el trozo que estuviera a medias suele acabar antes de soltar el atajo y
-    /// el dictado no espera (rompedor 22-oct, MEDIA 5: con trozos de 30 s esperaba hasta 1,8 s).
-    pub fn transcribe_background_timed(&self, samples: &[f32]) -> Result<Timed, String> {
-        let turn = self.background_turn(Duration::ZERO);
-        self.transcribe_locked(samples, turn, Kind::Background)
-    }
-
     /// Reintento de un dictado largo desde el hub («Reintentar transcripción»): empieza como un
     /// dictado (con prioridad) pero suelta el motor entre trozos de 60 s y, para coger el siguiente,
     /// cede ante cualquier dictado esperando o grabando, como la fase 2, y espera además unos
@@ -529,8 +520,8 @@ impl Engine {
             }
             // Los trozos son subrebanadas de `samples`: su desplazamiento sale de los punteros.
             let offset = (chunk.as_ptr() as usize - samples.as_ptr() as usize) / std::mem::size_of::<f32>();
-            // Meets y la huella de voz necesitan los tiempos por token finos; el dictado, rapidez.
-            let precise = matches!(kind, Kind::Background | Kind::Precise | Kind::RetryPrecise);
+            // La huella de voz necesita los tiempos por token finos; el dictado, rapidez.
+            let precise = matches!(kind, Kind::Precise | Kind::RetryPrecise);
             let t = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rec.decode_timed(chunk, precise)))
                 .map_err(|_| "el motor de voz falló al transcribir".to_string())?;
             if !t.text.is_empty() {
@@ -548,15 +539,14 @@ impl Engine {
 }
 
 /// Quién transcribe: un dictado (o pronunciación) con prioridad, el mismo dictado repetido con
-/// tiempos finos para la huella de voz, un reintento del hub que suelta el motor entre trozos, o la
-/// fase 2 de una reunión. El texto en vivo va aparte (`transcribe_live`).
+/// tiempos finos para la huella de voz o un reintento del hub que suelta el motor entre trozos. El
+/// texto en vivo va aparte (`transcribe_live`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Dictation,
     Precise,
     Retry,
     RetryPrecise,
-    Background,
 }
 
 /// Pausa entre latidos de la GPU mientras se graba (`Engine::keep_warm`; medido: 150 ms deja el
@@ -783,34 +773,6 @@ mod tests {
         assert_eq!(split_long(&audio, 16_000 * 60).len(), 1);
     }
 
-    /// Rompedor 22-oct, MEDIA 5: la fase 2 no empieza un trozo mientras se graba un dictado (así el
-    /// motor está libre al soltar), y una marca atascada no la deja sin motor para siempre.
-    #[test]
-    fn fase_2_no_empieza_un_trozo_mientras_se_graba_un_dictado() {
-        use std::sync::atomic::AtomicBool;
-        let flag = Arc::new(AtomicBool::new(true));
-        let mut e = Engine::new("");
-        e.hold_cap = Duration::from_secs(60);
-        e.share_dictation_flag(flag.clone());
-        let e = Arc::new(e);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let e2 = e.clone();
-        std::thread::spawn(move || {
-            let _ = e2.transcribe_background_timed(&[0.0; 10]);
-            let _ = tx.send(());
-        });
-        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "empezó un trozo de la reunión con un dictado grabando");
-        flag.store(false, Ordering::SeqCst);
-        rx.recv_timeout(Duration::from_secs(2)).expect("al soltar el atajo, la fase 2 sigue");
-
-        let mut atascada = Engine::new("");
-        atascada.hold_cap = Duration::from_millis(200);
-        atascada.share_dictation_flag(Arc::new(AtomicBool::new(true)));
-        let t0 = std::time::Instant::now();
-        let _ = atascada.transcribe_background_timed(&[0.0; 10]);
-        assert!(t0.elapsed() < Duration::from_secs(2), "una marca atascada dejó la reunión sin motor");
-    }
-
     /// BELTR-PRT-10: el texto en vivo cede el motor. Si lo tiene otro (un trozo de reunión) o hay un
     /// dictado esperando turno, el tick se salta al momento en vez de esperar; y no cuenta como dictado
     /// acabado, así no retrasa el reintento del hub ni la fase 2 más de lo que ya hacía el dictado.
@@ -884,86 +846,6 @@ mod model_smoke {
         assert!(!dir.read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
         let rec = create_recognizer(&dir.to_string_lossy(), dictation_threads()).expect("cargar el modelo descargado");
         transcribe_paths(&rec, &std::env::var("PRONTO_WAV").unwrap_or_default());
-    }
-
-    /// Medida de hilos para la fase 2 de Meets: trocea `PRONTO_MEETS_WAV` como la fase 2 y lo
-    /// transcribe con cada número de hilos de `PRONTO_THREADS` (por defecto 4,8,12), uno a uno y por
-    /// lotes; mide también un dictado de 5 s.
-    /// `PRONTO_MEETS_WAV=me.wav cargo test --release hilos_fase_2 -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn hilos_fase_2() {
-        let Ok(path) = std::env::var("PRONTO_MEETS_WAV") else { return };
-        let mut reader = crate::audio::WavReader::open(std::path::Path::new(&path)).expect("leer wav");
-        let mut seg = crate::segment::Segmenter::with_config(0, crate::segment::FINAL);
-        let mut chunks = Vec::new();
-        let mut total = 0usize;
-        loop {
-            let b = reader.read_block(160_000).unwrap();
-            if b.is_empty() {
-                break;
-            }
-            total += b.len();
-            chunks.extend(seg.push(&b));
-        }
-        chunks.extend(seg.flush());
-        let audio_s = total as f32 / 16_000.0;
-        let dict: Vec<f32> = chunks.iter().flat_map(|c| c.samples.iter().copied()).take(16_000 * 5).collect();
-        let threads = std::env::var("PRONTO_THREADS").unwrap_or_else(|_| "4,8,12".into());
-        for n in threads.split(',').filter_map(|t| t.trim().parse::<usize>().ok()) {
-            let t0 = std::time::Instant::now();
-            let rec = create_recognizer(&default_model_dir(), n).expect("cargar modelo");
-            let load = t0.elapsed().as_secs_f32();
-            let t1 = std::time::Instant::now();
-            for c in &chunks {
-                let _ = decode_timed(&rec, &c.samples);
-            }
-            let one = t1.elapsed().as_secs_f32();
-            let t2 = std::time::Instant::now();
-            for batch in chunks.chunks(4) {
-                let streams: Vec<_> = batch.iter().map(|c| {
-                    let s = rec.create_stream();
-                    let mut padded = c.samples.clone();
-                    padded.extend(std::iter::repeat(0.0).take(4000));
-                    s.accept_waveform(SAMPLE_RATE, &padded);
-                    s
-                }).collect();
-                rec.decode_multiple_streams(&streams.iter().collect::<Vec<_>>());
-            }
-            let batched = t2.elapsed().as_secs_f32();
-            let mut d = Vec::new();
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                let _ = decode_timed(&rec, &dict);
-                d.push(t.elapsed().as_millis());
-            }
-            d.sort();
-            // Varios reconocedores en paralelo (uno por hilo de trabajo), repartiéndose los trozos.
-            let workers: usize = std::env::var("PRONTO_WORKERS").ok().and_then(|w| w.parse().ok()).unwrap_or(1);
-            if workers > 1 {
-                let recs: Vec<OfflineRecognizer> = (0..workers).map(|_| create_recognizer(&default_model_dir(), n).expect("cargar modelo")).collect();
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                let t3 = std::time::Instant::now();
-                std::thread::scope(|sc| {
-                    for r in &recs {
-                        let (next, chunks) = (&next, &chunks);
-                        sc.spawn(move || loop {
-                            let i = next.fetch_add(1, Ordering::SeqCst);
-                            let Some(c) = chunks.get(i) else { break };
-                            let _ = decode_timed(r, &c.samples);
-                        });
-                    }
-                });
-                let par = t3.elapsed().as_secs_f32();
-                eprintln!("{n:>2} hilos x {workers} reconocedores: {audio_s:.0} s de audio en {par:.1} s ({:.1}x)", audio_s / par);
-            }
-            eprintln!(
-                "{n:>2} hilos: carga {load:.1} s · {audio_s:.0} s de audio en {one:.1} s ({:.1}x) · por lotes de 4 {batched:.1} s ({:.1}x) · dictado de 5 s {} ms",
-                audio_s / one,
-                audio_s / batched,
-                d[1]
-            );
-        }
     }
 
     fn transcribe_paths(rec: &OfflineRecognizer, paths: &str) {

@@ -738,7 +738,7 @@ pub fn has_saved_meetings(st: St) -> Result<bool, String> {
     st.db.has_saved_meetings().map_err(err)
 }
 
-
+// ------------------------------------------------------------ registro de errores
 
 /// Abre en el Explorador la carpeta del registro local de errores (`%APPDATA%\Pronto2\logs`). El
 /// registro no sale del PC: es el usuario quien decide si le manda el fichero a alguien (decisión de

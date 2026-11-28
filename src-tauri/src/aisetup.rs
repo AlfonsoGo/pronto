@@ -401,12 +401,7 @@ fn run_installer(exe: &Path, timeout: Duration, emit: Emit) -> Result<(), Stop> 
 }
 
 /// Si Ollama está instalado en este equipo pero no responde (no se arrancó con Windows, o se
-/// cerró), lo arranca oculto y espera hasta `timeout` a que responda. Devuelve si responde.
-pub fn ensure_running(url: &str, timeout: Duration) -> bool {
-    ensure_running_ex(url, timeout).is_some()
-}
-
-/// Como `ensure_running`, pero dice si lo arrancó Pronto: `Some(true)` lo lanzó ahora, `Some(false)` ya respondía,
+/// cerró), lo arranca oculto y espera hasta `timeout` a que responda. Dice si lo arrancó Pronto: `Some(true)` lo lanzó ahora, `Some(false)` ya respondía,
 /// `None` no responde. El pulido solo reinicia su cortacircuitos con `Some(true)` (seguridad 25-oct, M1).
 pub fn ensure_running_ex(url: &str, timeout: Duration) -> Option<bool> {
     // Fuera de este PC ni se pregunta (y los tests no salen a la red).

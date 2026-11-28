@@ -32,7 +32,7 @@ pub fn setup(app: &AppHandle) {
 
 /// ¿Algún atajo usa la tecla Fn? (si no, el ajuste de la tecla Globo no importa).
 pub fn hotkeys_use_fn(s: &crate::models::Settings) -> bool {
-    [&s.hotkey_hold, &s.hotkey_hands_free, &s.hotkey_paste_last, &s.hotkey_copy_last, &s.hotkey_transform, &s.hotkey_meeting].iter().any(|h| h.func)
+    [&s.hotkey_hold, &s.hotkey_hands_free, &s.hotkey_paste_last, &s.hotkey_copy_last, &s.hotkey_transform].iter().any(|h| h.func)
 }
 
 /// El panel se enseña: Pronto aparece en el Dock y en Cmd+Tab.

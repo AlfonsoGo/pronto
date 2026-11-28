@@ -60,8 +60,7 @@ fn fill(db: &Db) {
     db.add_word("Txonso", None, &["chonso".to_string()]).unwrap();
     db.add_snippet("mi correo", "alguien@example.com").unwrap();
     db.save_note(None, "nota importante").unwrap();
-    let m = db.create_meeting("Reunión buena", Some("Teams")).unwrap();
-    db.add_segment(&Segment { meeting_id: m.id, speaker: "me".into(), start_ms: 0, end_ms: 900, text: "cerramos el presupuesto".into(), ..Default::default() }).unwrap();
+    crate::db::test_meeting(db, "Reunión buena", "cerramos el presupuesto");
     let mut s = db.load_settings();
     s.sounds = false;
     db.save_settings(&s).unwrap();
@@ -409,47 +408,6 @@ fn rompedor_base_de_version_futura_abre() {
     assert_eq!(n_hist(&db), 21);
 }
 
-/// Tras una base vacía (incidente del 13-oct) los id vuelven a empezar en 1. Hasta la 2.2.0 el WAV
-/// de un dictado era `audio\{id}.wav` (y el de una reunión `meeting_{id}_me.wav`): el dictado 1 de
-/// la base nueva sobrescribía el audio del dictado 1 de la buena (`fs::write`; las reuniones,
-/// `File::create`). Al restaurar la buena, «Reintentar transcripción» transcribía audio ajeno.
-/// Ahora: cada fila tiene su fichero, nunca se sobrescribe uno existente y el historial lee el suyo.
-#[test]
-fn rompedor_base_nueva_reutiliza_nombres_de_wav() {
-    let t = Tmp::new("ids");
-    let buena = Db::open_at(&t.join("buena.db")).unwrap();
-    fill(&buena);
-    let bueno = buena.list_history(None, 1000, 0).unwrap().last().unwrap().clone();
-    let reunion_buena = buena.list_meetings(None, 10, 0).unwrap()[0].meeting.clone();
-    let audio_bueno = vec![0.25f32; 1600];
-    assert!(crate::state::save_audio(&buena, 14, &bueno, &audio_bueno), "no se guardó el audio bueno");
-    let vacia = Db::open_at(&t.join("vacia.db")).unwrap();
-    let nuevo = add(&vacia, "primer dictado tras el incidente").unwrap();
-    assert_eq!(nuevo.id, bueno.id, "precondición: la base nueva reutiliza el id");
-    assert!(crate::state::save_audio(&vacia, 14, &nuevo, &vec![-0.5f32; 800]), "no se guardó el audio nuevo");
-    let reunion_nueva = vacia.create_meeting("", None).unwrap();
-    assert_eq!(reunion_nueva.id, reunion_buena.id, "precondición: la reunión nueva reutiliza el id");
-    let p_bueno = db::existing_audio_path(bueno.id, &bueno.created_at).expect("el dictado bueno perdió su WAV");
-    let p_nuevo = db::existing_audio_path(nuevo.id, &nuevo.created_at).expect("el dictado nuevo no tiene WAV");
-    let leido = crate::audio::decode_wav(&std::fs::read(&p_bueno).unwrap()).unwrap();
-    let (m_bueno, m_nuevo) = (crate::meeting::audio_file(&reunion_buena, "me").unwrap(), crate::meeting::audio_file(&reunion_nueva, "me").unwrap());
-    eprintln!("ROMPEDOR ids: dictado bueno {} -> {}; dictado nuevo {} -> {}; reunión {} -> {} / {}", bueno.id, p_bueno.display(), nuevo.id, p_nuevo.display(), reunion_nueva.id, m_bueno.display(), m_nuevo.display());
-    assert_ne!(p_nuevo, p_bueno, "el WAV del dictado nuevo es el del dictado {} de la base buena", bueno.id);
-    assert_eq!(leido.len(), audio_bueno.len(), "el audio del dictado bueno fue sobrescrito");
-    assert_ne!(m_nuevo, m_bueno, "la reunión nueva graba en el WAV de la reunión {} de la base buena", reunion_buena.id);
-    // Aunque el nombre coincidiera (otra copia de la misma base), nunca se sobrescribe: se aparta.
-    std::fs::write(&m_nuevo, b"audio de otra reunion").unwrap();
-    drop(crate::audio::WavStream::create_new(&m_nuevo).unwrap());
-    let apartado = std::fs::read_dir(m_nuevo.parent().unwrap())
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("apartado-"))
-        .flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten())
-        .any(|f| std::fs::read(f.path()).is_ok_and(|b| b == b"audio de otra reunion"));
-    assert!(apartado, "el WAV que ya existía se perdió en vez de apartarse");
-    let _ = std::fs::remove_file(&m_nuevo);
-}
-
 /// Ya conocido (riesgo de `load_settings`), confirmado: UN campo con un valor que esta versión no
 /// entiende (p. ej. de una versión más nueva) devuelve TODOS los ajustes de fábrica, y el siguiente
 /// guardado los machaca.
@@ -492,13 +450,9 @@ fn rompedor_textos_hostiles_se_guardan_y_buscan() {
         if r.len() < 50_000 {
             assert!(db.list_history(Some(r), 50, 0).is_ok(), "list_history falló con {:?}", r.chars().take(40).collect::<String>());
         }
-        let m = db.create_meeting(r, Some(r)).unwrap();
-        assert!(db.get_meeting(m.id).unwrap().is_some());
     }
     let largo = "palabra ".repeat(5000);
     for q in ["\"", "*", "NEAR(", "^a", "a OR", ")", "\0", "👩‍👩‍👧", "-", ":", "'", "a\"b*c(d)", largo.as_str()] {
-        assert!(db.list_meetings(Some(q), 20, 0).is_ok(), "list_meetings falló con {q:?}");
-        assert!(db.rank_meetings(q, 5).is_ok(), "rank_meetings falló con {q:?}");
         assert!(db.list_history(Some(q), 20, -5).is_ok());
     }
     assert!(db.list_history(None, i64::MAX, i64::MAX).is_ok());
@@ -895,62 +849,6 @@ fn rompedor_motor_con_modelo_danado() {
 }
 
 // ============================================================ motor compartido: dictado + reunión
-
-/// Dictado de 15 s mientras la fase 2 de una reunión transcribe trozos de 30 s (`segment::FINAL`,
-/// el máximo) sin parar: el dictado espera a que acabe el trozo en curso (`asr.rs` `busy`). Mide la
-/// latencia (regla 3: ≤ 1068 ms) y que la reunión avanza (sin bloqueos ni hambre).
-#[test]
-fn rompedor_motor_dictado_durante_fase2_de_reunion() {
-    let (Ok(dir), Ok(wav)) = (std::env::var("PRONTO_ROMPEDOR_MODELO"), std::env::var("PRONTO_ROMPEDOR_WAV")) else {
-        println!("ROMPEDOR_OMITIDO: faltan PRONTO_ROMPEDOR_MODELO y PRONTO_ROMPEDOR_WAV");
-        return;
-    };
-    let dictado = crate::audio::decode_wav(&std::fs::read(&wav).unwrap()).unwrap();
-    let reunion: Vec<f32> = dictado.iter().cycle().take(30 * 16_000).cloned().collect();
-    let engine = Arc::new(crate::asr::Engine::load_for_tests(&dir).expect("cargar Parakeet"));
-    // Como en la app: la marca de «dictado en marcha» (`AppState.active`) se pone al pulsar el atajo.
-    let pulsado = Arc::new(AtomicBool::new(false));
-    engine.share_dictation_flag(pulsado.clone());
-    let _ = engine.transcribe_timed(&dictado).unwrap();
-    let mut solo = Vec::new();
-    for _ in 0..5 {
-        let a = Instant::now();
-        engine.transcribe_timed(&dictado).unwrap();
-        solo.push(a.elapsed().as_secs_f64() * 1000.0);
-    }
-    let a = Instant::now();
-    engine.transcribe_background_timed(&reunion).unwrap();
-    let trozo_ms = a.elapsed().as_secs_f64() * 1000.0;
-    let parar = Arc::new(AtomicBool::new(false));
-    let trozos = Arc::new(AtomicUsize::new(0));
-    let (e2, p2, t2) = (engine.clone(), parar.clone(), trozos.clone());
-    let fondo = std::thread::spawn(move || {
-        while !p2.load(Ordering::SeqCst) {
-            e2.transcribe_background_timed(&reunion).unwrap();
-            t2.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-    let mut con = Vec::new();
-    // Habla `PRONTO_ROMPEDOR_HABLA_MS` (2 s por defecto, para no tardar; el WAV es de 15 s) con el
-    // atajo pulsado y suelta: se mide desde que se suelta.
-    let habla = std::env::var("PRONTO_ROMPEDOR_HABLA_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000u64);
-    for i in 0..10 {
-        std::thread::sleep(Duration::from_millis(300 + (i * 397 % 1500) as u64));
-        pulsado.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(habla));
-        let a = Instant::now();
-        engine.transcribe_timed(&dictado).unwrap();
-        con.push(a.elapsed().as_secs_f64() * 1000.0);
-        pulsado.store(false, Ordering::SeqCst);
-    }
-    parar.store(true, Ordering::SeqCst);
-    fondo.join().unwrap();
-    let (s50, c50, c95) = (pct(&mut solo.clone(), 0.5), pct(&mut con.clone(), 0.5), pct(&mut con.clone(), 0.95));
-    let cmax = con.iter().cloned().fold(0.0, f64::max);
-    println!("ROMPEDOR_MOTOR dictado 15 s solo p50 {s50:.0} ms | trozo de reunión de 30 s {trozo_ms:.0} ms | dictado con fase 2 en marcha p50/p95/max {c50:.0}/{c95:.0}/{cmax:.0} ms | trozos de reunión hechos {}", trozos.load(Ordering::SeqCst));
-    assert!(trozos.load(Ordering::SeqCst) > 0, "la reunión no avanzó (hambre)");
-    assert!(c95 <= 1068.0, "dictado con la fase 2 en marcha: p95 {c95:.0} ms > 1068 ms (regla 3)");
-}
 
 /// Audio vacío, de una muestra, con NaN/infinitos o saturado (micro que falla, WAV dañado): el motor
 /// real devuelve texto (vacío o no) sin pánico ni aborto.
@@ -1559,163 +1457,10 @@ fn rompedor_b_base_danada_o_vacia_al_arrancar() {
     assert!(!silencioso, "pronto2.db de 0 bytes: arranca con una base nueva vacía, sin aviso y sin mirar copias\\ (20 dictados en la copia)");
 }
 
-/// Compatibilidad con los WAV de reunión de antes (`meeting_{id}_{who}.wav`): solo se aceptan si su
-/// fecha cae entre `started_at − 1 min` y `ended_at + 10 min`. Una reunión que quedó grabando cuando
-/// Pronto se cerró (el caso en que más importa su audio) se cierra con `ended_at = started_at`
-/// (`meetingdb.rs` `close_orphan_meetings`): su WAV, escrito hasta el final, cae fuera y deja de
-/// existir para Pronto (ni reintentar ni borrarlo).
-#[test]
-#[ignore = "rompedor: el WAV antiguo de una reunión huérfana de más de 10 min no se encuentra"]
-fn rompedor_b_reunion_huerfana_antigua_pierde_su_audio() {
-    let db = Db::open_memory().unwrap();
-    let m = db.create_meeting("Reunión que se cortó", Some("Teams")).unwrap();
-    let inicio = chrono::Local::now() - chrono::Duration::minutes(90);
-    db.conn.lock().execute("UPDATE meetings SET started_at = ?2, ended_at = NULL WHERE id = ?1", params![m.id, inicio.to_rfc3339()]).unwrap();
-    let wav = db::audio_dir().unwrap().join(format!("meeting_{}_me.wav", m.id));
-    std::fs::write(&wav, crate::audio::encode_wav(&vec![0.1f32; 16_000])).unwrap();
-    // Grabó 60 min: la última escritura del WAV fue una hora después de empezar.
-    let fin: std::time::SystemTime = (inicio + chrono::Duration::minutes(60)).into();
-    std::fs::OpenOptions::new().write(true).open(&wav).unwrap().set_modified(fin).unwrap();
-    db.close_orphan_meetings().unwrap();
-    let m = db.get_meeting(m.id).unwrap().expect("la reunión");
-    crate::meeting::remove_audio_files(&m); // usa `existing_audio_file`, como reintentar y la fase 2
-    let sigue = wav.exists();
-    eprintln!("ROMPEDOR_B reunion_huerfana: started_at={} ended_at={:?}; WAV antiguo con fecha +60 min; ¿lo encontró (borrar)? {}", m.started_at, m.ended_at, !sigue);
-    let _ = std::fs::remove_file(&wav);
-    assert!(!sigue, "el WAV de la reunión huérfana no se encuentra: ni se reintenta ni se borra");
-}
-
-/// La marca `active` (dictado en marcha) atascada: `wait_dictation_released` tiene tope por TROZO,
-/// no por reunión, y se llama al empezar cada trozo. Con la marca atascada, cada trozo espera
-/// `HOLD_CAP` (21 min). Para medirlo sin esperar 21 min se baja el tope del motor a 150 ms buscando
-/// el `Duration` de 1260 s en el propio struct (sonda; si no se encuentra exactamente uno, se omite).
-#[test]
-#[ignore = "rompedor: con la marca active atascada, cada trozo de la fase 2 espera el tope entero (21 min)"]
-fn rompedor_b_marca_atascada_espera_por_trozo() {
-    let mut e = crate::asr::Engine::new("");
-    let size = std::mem::size_of::<crate::asr::Engine>();
-    // SAFETY: lectura/escritura de bytes dentro del propio struct, solo en esta sonda.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(&mut e as *mut crate::asr::Engine as *mut u8, size) };
-    let hits: Vec<usize> = (0..size.saturating_sub(12))
-        .step_by(8)
-        .filter(|&o| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap()) == 21 * 60 && u32::from_le_bytes(bytes[o + 8..o + 12].try_into().unwrap()) == 0)
-        .collect();
-    if hits.len() != 1 {
-        println!("ROMPEDOR_OMITIDO: no se encontró el tope en el struct ({hits:?})");
-        return;
-    }
-    bytes[hits[0]..hits[0] + 8].copy_from_slice(&0u64.to_le_bytes());
-    bytes[hits[0] + 8..hits[0] + 12].copy_from_slice(&150_000_000u32.to_le_bytes());
-    let atascada = Arc::new(AtomicBool::new(true));
-    e.share_dictation_flag(atascada.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let a = Instant::now();
-        for _ in 0..10 {
-            let _ = e.transcribe_background_timed(&[0.0; 160]); // sin modelo: Err nada más pasar la espera
-        }
-        let _ = tx.send(a.elapsed());
-    });
-    let Ok(dt) = rx.recv_timeout(Duration::from_secs(20)) else {
-        println!("ROMPEDOR_OMITIDO: el tope no cambió (sigue en 21 min)");
-        return;
-    };
-    eprintln!(
-        "ROMPEDOR_B marca_atascada: 10 trozos con la marca puesta y tope 150 ms -> {:.2} s ({:.0} ms por trozo). Con HOLD_CAP real (21 min) y 120 trozos (1 h de reunión en trozos de 30 s): {:.0} h de fase 2",
-        dt.as_secs_f64(),
-        dt.as_secs_f64() * 100.0,
-        120.0 * 21.0 / 60.0
-    );
-    assert!(dt < Duration::from_millis(1000), "el tope es por trozo: {dt:?} para 10 trozos");
-}
-
-/// MEDIA 5 tras el arreglo: la fase 2 no empieza un trozo mientras se graba, pero el trozo que ya
-/// estaba en marcha al pulsar sigue (30 s de audio ≈ 1,8 s de motor). Un dictado CORTO (se suelta
-/// antes de que acabe ese trozo) sigue esperando. Se mide desde que se suelta, con el audio de esa
-/// duración, contra el mismo dictado con el motor libre.
-#[test]
-#[ignore = "rompedor: un dictado corto aún espera al trozo de la fase 2 que ya estaba en marcha"]
-fn rompedor_b_dictado_corto_durante_fase2() {
-    let (Ok(dir), Ok(wav)) = (std::env::var("PRONTO_ROMPEDOR_MODELO"), std::env::var("PRONTO_ROMPEDOR_WAV")) else {
-        println!("ROMPEDOR_OMITIDO: faltan PRONTO_ROMPEDOR_MODELO y PRONTO_ROMPEDOR_WAV");
-        return;
-    };
-    let voz = crate::audio::decode_wav(&std::fs::read(&wav).unwrap()).unwrap();
-    let reunion: Vec<f32> = voz.iter().cycle().take(30 * 16_000).cloned().collect();
-    let engine = Arc::new(crate::asr::Engine::load_for_tests(&dir).expect("cargar Parakeet"));
-    let pulsado = Arc::new(AtomicBool::new(false));
-    engine.share_dictation_flag(pulsado.clone());
-    let _ = engine.transcribe_timed(&voz[..16_000]).unwrap();
-    let parar = Arc::new(AtomicBool::new(false));
-    let trozos = Arc::new(AtomicUsize::new(0));
-    let (e2, p2, t2) = (engine.clone(), parar.clone(), trozos.clone());
-    let fondo = std::thread::spawn(move || {
-        while !p2.load(Ordering::SeqCst) {
-            e2.transcribe_background_timed(&reunion).unwrap();
-            t2.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-    let mut linea = String::new();
-    let mut peor = 0.0f64;
-    for habla in [600u64, 1000, 1500] {
-        let audio = &voz[..(habla as usize * 16)];
-        let mut solo = Vec::new();
-        let mut con = Vec::new();
-        for i in 0..12 {
-            std::thread::sleep(Duration::from_millis(200 + (i * 523 % 1700) as u64));
-            pulsado.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(habla));
-            let a = Instant::now();
-            engine.transcribe_timed(audio).unwrap();
-            con.push(a.elapsed().as_secs_f64() * 1000.0);
-            // El mismo audio con el motor libre (la marca sigue puesta: la fase 2 no empieza trozo).
-            let a = Instant::now();
-            engine.transcribe_timed(audio).unwrap();
-            solo.push(a.elapsed().as_secs_f64() * 1000.0);
-            pulsado.store(false, Ordering::SeqCst);
-        }
-        let (s50, c50, c95) = (pct(&mut solo.clone(), 0.5), pct(&mut con.clone(), 0.5), pct(&mut con.clone(), 0.95));
-        let cmax = con.iter().cloned().fold(0.0, f64::max);
-        peor = peor.max(c95);
-        linea.push_str(&format!(" | habla {habla} ms: motor libre p50 {s50:.0} ms; con fase 2 p50/p95/máx {c50:.0}/{c95:.0}/{cmax:.0} ms"));
-    }
-    parar.store(true, Ordering::SeqCst);
-    fondo.join().unwrap();
-    println!("ROMPEDOR_B motor_corto:{linea} | trozos de reunión hechos {}", trozos.load(Ordering::SeqCst));
-    assert!(peor <= 1068.0, "dictado corto con la fase 2 en marcha: p95 {peor:.0} ms > 1068 ms");
-}
-
 // ===== hub 23-oct
 // Segunda pasada del hub (informe `specs/rompedor/2026-10-23/hub.md`). Los comandos IPC piden
 // `tauri::State` y sin la feature `test` de tauri no se pueden llamar desde aquí: se ataca la
 // función de `Db` a la que cada comando delega tal cual (`list_meetings` → `Db::list_meetings`).
-
-/// El buscador de reuniones del hub (`list_meetings`) encuentra por título con y sin tildes, como el
-/// del historial desde el arreglo de dictado (68707a4, «búsqueda con tildes»).
-#[test]
-#[ignore = "rompedor: el buscador de reuniones no encuentra el título si cambian tildes o mayúsculas no ASCII"]
-fn rompedor_hub_buscar_reunion_por_titulo_con_tildes() {
-    let tmp = Tmp::new("hub-titulo");
-    let db = Db::open_at(&tmp.join("pronto2.db")).unwrap();
-    // Solo título: sin turnos ni resumen (reunión manual que aún no tiene notas, o con la fase 2 fallida).
-    let m = db.create_meeting("Revisión del presupuesto con Óscar", Some("Teams")).unwrap();
-    // Control: el historial sí pliega tildes y mayúsculas.
-    add(&db, "Llamar a Óscar por la revisión").unwrap();
-    let hist = |q: &str| db.list_history(Some(q), 50, 0).unwrap().len();
-    let reun = |q: &str| db.list_meetings(Some(q), 50, 0).unwrap().iter().filter(|x| x.meeting.id == m.id).count();
-    let consultas = ["Óscar", "óscar", "oscar", "OSCAR", "revision", "Revisión", "REVISIÓN", "presupuesto"];
-    let mut fallan = Vec::new();
-    let mut tabla = String::new();
-    for q in consultas {
-        let (h, r) = (hist(q), reun(q));
-        tabla.push_str(&format!(" «{q}»: historial {h}, reuniones {r} |"));
-        if h > 0 && r == 0 {
-            fallan.push(q);
-        }
-    }
-    println!("ROMPEDOR_HUB titulo:{tabla}");
-    assert!(fallan.is_empty(), "el historial encuentra y el buscador de reuniones no: {fallan:?} ({tabla})");
-}
 
 // ------------------------------------------------------------ 25-oct: retención con el teclado y Ollama vivo pero atascado
 
