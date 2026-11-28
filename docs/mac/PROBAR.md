@@ -3,7 +3,7 @@
 Gracias por probar Pronto. Son dos partes: un comando que lo comprueba casi todo solo (unos 30 minutos)
 y 15 pasos a mano (unos 15 minutos). Al final, mándale a Txonso el informe y tus notas.
 
-Necesitas un Mac con chip M (M1, M2, M3, M4…) y macOS 14 o más nuevo.
+Necesitas un Mac con chip M (M1, M2, M3, M4…) y macOS 13 o más nuevo (la IA local, con Ollama, pide macOS 14).
 
 ## Parte 1 · El comando
 

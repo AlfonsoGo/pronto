@@ -46,7 +46,7 @@
     "copyright": "BeltranLabs",
     "icon": ["icons/icon.icns", "icons/icon.png"],
     "macOS": {
-      "minimumSystemVersion": "14.0",
+      "minimumSystemVersion": "13.0",
       "infoPlist": "Info.plist",
       "entitlements": "Entitlements.plist",
       "hardenedRuntime": false,
