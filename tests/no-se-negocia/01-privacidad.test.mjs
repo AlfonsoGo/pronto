@@ -134,6 +134,28 @@ test('01 privacidad: Ollama en loopback por defecto y el actualizador solo baja 
   for (const n of ['solo_sale_la_lista_cerrada', 'programa_principal_solo_de_la_lista', 'codigo_nuevo_cada_dia', 'pais_dos_letras_sin_red', 'encendidas_de_entrada_pero_nada_antes_del_aviso', 'nada_con_el_interruptor_apagado', 'lo_anterior_al_aviso_no_sale_ni_el_mismo_dia', 'marca_danada_vuelve_a_hoy', 'las_copias_no_guardan_la_marca', 'apagar_a_mitad_de_lote_corta_lo_que_falta', 'apagar_con_un_envio_en_vuelo_no_deja_restos', 'una_redireccion_no_se_sigue']) {
     assert.match(r.salida, new RegExp(`nsn_privacidad_uso_${n} \\.\\.\\. ok`), `falta la prueba de estadísticas «${n}»`);
   }
+  // Contexto de pantalla (2.3.4): en un campo de contraseña no se lee nada.
+  assert.match(r.salida, /nsn_privacidad_contexto_contrasena_no_lee_nada \.\.\. ok/, 'falta la prueba del campo de contraseña');
+});
+
+// Contexto de pantalla (2.3.4, BELTR-PRT-43): lo leído de la app activa (selección, texto junto al cursor y
+// sus pistas) solo vive en memoria. Ni base, ni log, ni errlog: ningún eprintln!/println!/errlog del código
+// de producción que lo trata lleva esos valores.
+test('01 privacidad: el contexto de pantalla no se guarda ni se escribe en el log', () => {
+  const vigilados = ['src-tauri/src/contexto.rs', 'src-tauri/src/mac/contexto.rs', 'src-tauri/src/state.rs'];
+  const prod = rustDeProduccion().filter((f) => vigilados.includes(f.fichero.replaceAll('\\', '/')));
+  assert.equal(prod.length, vigilados.length, `faltan ficheros: ${prod.map((f) => f.fichero)}`);
+  const malos = [];
+  for (const { fichero, texto } of prod) {
+    for (const linea of texto.split(/\r?\n/)) {
+      if (/(eprintln!|println!|errlog::|log::)/.test(linea) && /\b(cerca|seleccion|pistas|lectura|dicho|selected)\b/.test(linea)) malos.push(`${fichero}: ${linea.trim()}`);
+    }
+  }
+  assert.deepEqual(malos, [], `Texto del contexto de pantalla en el log:\n${malos.join('\n')}`);
+  // Y no llega a la base: `contexto::` no se usa en db.rs, errlog.rs ni uso.rs.
+  for (const f of rustDeProduccion().filter((x) => /(db|errlog|uso)\.rs$/.test(x.fichero))) {
+    assert.doesNotMatch(f.texto, /contexto::/, `${f.fichero} usa el contexto de pantalla`);
+  }
 });
 
 // Excepción de la regla 1 (ADR 0002, 28-nov-2026): 0 estadísticas antes del aviso o con el interruptor apagado; 0 campos

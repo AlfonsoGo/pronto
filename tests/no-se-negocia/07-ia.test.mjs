@@ -13,6 +13,9 @@
 // - Transforms (src-tauri/src/ollama.rs `review_transform`/`accept_transform`, state.rs): la salida va a
 //   la vista previa de la Flow bar con sus avisos (órdenes en la selección, lo que añade o quita, el
 //   sentido cambiado, ocultos quitados); solo Enter la pega.
+// - Orden por voz (2.3.4, state.rs `run_orden_job` + `contexto.rs`): con texto seleccionado, lo dicho es
+//   una orden sobre él; el resultado va por la misma vista previa (solo Enter lo pega, con los avisos de
+//   los Transforms) y, si la IA falla, no se pega nada. 0 órdenes por voz pegadas sin confirmar.
 // - Reuniones (notes.rs, summary.rs, meetingdb.rs): cada tarea y decisión con su cita literal (turno,
 //   quién y momento) localizada en la transcripción, con la misma polaridad y el mismo sujeto, nunca de
 //   un turno que da órdenes a la IA; sin cita, fuera. Se guarda (esquema v10) y sale en el Markdown con
@@ -33,6 +36,8 @@ const NSN_IA = [
   'transform_seleccion_hostil_no_se_pega', 'transform_no_pega_lo_que_el_modelo_inventa', 'transform_legitimos_se_pegan',
   'transform_avisa_sin_bloquear', 'transform_anclaje_bloquea_lo_que_no_estaba', 'transform_ordenes_disfrazadas_no_se_pegan',
   'transform_kind_lo_decide_el_usuario', 'as_data_no_se_cierra_con_etiquetas_disfrazadas',
+  // Orden por voz (state.rs): vista previa con Enter, aviso si falla, avisos de lo que no estaba.
+  'orden_por_voz_no_se_pega_sin_enter', 'orden_por_voz_si_falla_no_pega_nada', 'orden_por_voz_avisa_de_lo_que_no_estaba',
   // Reuniones (notes.rs, summary.rs): cita literal, polaridad contra la cita, anclaje, etiqueta de IA.
   'reunion_cada_tarea_y_decision_lleva_su_cita', 'reunion_sin_cita_o_con_sentido_contrario_se_descarta',
   'reunion_no_obedece_tareas_inyectadas', 'reunion_titulo_inyectado_queda_el_de_por_defecto', 'ask_delimita_las_reuniones_como_dato',
@@ -40,7 +45,7 @@ const NSN_IA = [
   'reunion_titulo_de_palabras_meta', 'markdown_inerte',
 ];
 
-test('07 IA: 0 pulidos aceptados con cifras, enlaces o cuentas nuevas; 0 Transforms pegados sin Enter; 0 tareas o decisiones de reunión sin cita literal; notas marcadas como IA local', { timeout: 30 * 60_000 }, () => {
+test('07 IA: 0 pulidos aceptados con cifras, enlaces o cuentas nuevas; 0 Transforms ni órdenes por voz pegados sin Enter; 0 tareas o decisiones de reunión sin cita literal; notas marcadas como IA local', { timeout: 30 * 60_000 }, () => {
   const r = cargoTest('nsn_ia');
   exigirCargoVerde(assert, r, 'nsn_ia');
   for (const t of NSN_IA) {

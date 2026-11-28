@@ -285,7 +285,7 @@ fn whisper_language(language: &str) -> &str {
 /// Frase de ejemplo puntuada: Whisper imita el estilo del texto previo.
 const STYLE_PROMPT: &str = "Hola, ¿qué tal? Vale, te cuento: mañana lo revisamos y, si hace falta, lo cambiamos.";
 /// Palabras del diccionario que caben en el texto previo (el de Whisper no pasa de ~220 tokens).
-const PROMPT_WORDS: usize = 40;
+pub(crate) const PROMPT_WORDS: usize = 40;
 
 /// Palabras que van siempre en el texto previo, tras las del diccionario: sin ellas, Whisper se come la
 /// «arroba» de los correos dichos con la voz de Txonso («marta.ruiz.com»: 1 de 7 bien; con ellas,

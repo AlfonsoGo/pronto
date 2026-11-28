@@ -8,6 +8,7 @@
 pub mod aisetup;
 pub mod app;
 pub mod autostart;
+pub mod contexto;
 pub mod detect;
 pub mod flowbar;
 pub mod hotkey;
