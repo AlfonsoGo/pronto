@@ -14,8 +14,13 @@ let hub;
 before(async () => { if (!saltar) hub = await abrirHub(); });
 after(async () => { if (hub) await hub.cerrar(); });
 
+// El panel detecta el Mac por el userAgent («Macintosh»): en el Mac de GitHub Actions el caso «Windows» se
+// leería como Mac. Sin ?mac, la página se abre con un userAgent de Windows; con ?mac, con uno de Mac.
+const UA_WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const UA_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 async function abrir(q = 'page=home') {
-  const page = await hub.browser.newPage({ viewport: { width: 1180, height: 780 } });
+  const userAgent = /(^|&)mac(&|=|$)/.test(q) ? UA_MAC : UA_WIN;
+  const page = await hub.browser.newPage({ viewport: { width: 1180, height: 780 }, userAgent });
   await cargar(page, `${hub.base}/hub.html?${q}`);
   return page;
 }
