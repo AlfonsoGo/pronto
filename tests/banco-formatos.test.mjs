@@ -5,15 +5,22 @@
 // si Ollama responde, con el pulido encendido. Falla si alguno baja de tests/banco-formatos/umbrales.json
 // o si el pulido estropea un caso que sin pulir estaba bien (regla 7: el pulido no toca cifras ni cuentas).
 // Sin modelo Parakeet, se salta. Sin Ollama, solo mide sin pulir.
+// Audio: la copia congelada del 20-nov (`<PRONTO_PRUEBAS_DATOS>/banco-formatos-audio`, con sus SHA-256 en
+// banco-formatos/audio-fijo.sha256), la de la línea base. Piper mete ruido aleatorio: cada audio recién
+// generado da otra cifra con el mismo código (31, 30 y 32 de 40 en tres tandas del 28-nov). Sin la copia,
+// se genera en banco-formatos/audio y se avisa de que la cifra puede moverse 1-2 casos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RAIZ, cargoTest, exigirCargoVerde } from './no-se-negocia/_comun.mjs';
 import { leerCasos, generar } from './banco-formatos/generar.mjs';
 
 const BANCO = join(RAIZ, 'tests', 'banco-formatos');
-const AUDIO = join(BANCO, 'audio');
+const AUDIO_GENERADO = join(BANCO, 'audio');
+const DATOS_VOZ = process.env.PRONTO_PRUEBAS_DATOS || 'C:/Users/Txonso/dev/pronto-pruebas/datos';
+const AUDIO_FIJO = process.env.PRONTO_FORMATOS_AUDIO || join(DATOS_VOZ, 'banco-formatos-audio');
 const UMBRALES = JSON.parse(readFileSync(join(BANCO, 'umbrales.json'), 'utf8'));
 const MODELO = process.env.PRONTO_PARAKEET_DIR || join(process.env.APPDATA ?? '', 'Pronto2', 'models', 'parakeet');
 const faltaModelo = ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'].filter((f) => !existsSync(join(MODELO, f)));
@@ -36,6 +43,21 @@ async function ollamaResponde() {
   }
 }
 
+/** Carpeta del audio a medir: la copia congelada (comprobada con sus SHA-256) o, sin ella, audio recién generado. */
+function audioDelBanco(t, casos) {
+  if (existsSync(AUDIO_FIJO)) {
+    const lineas = readFileSync(join(BANCO, 'audio-fijo.sha256'), 'utf8').split(/\r?\n/).filter(Boolean);
+    const esperado = new Map(lineas.map((l) => l.split(/\s+/).reverse()));
+    const hash = (f) => createHash('sha256').update(readFileSync(join(AUDIO_FIJO, f))).digest('hex');
+    const distintos = casos.map((c) => `${c.id}.wav`).filter((f) => !existsSync(join(AUDIO_FIJO, f)) || hash(f) !== esperado.get(f));
+    assert.deepEqual(distintos, [], `el audio congelado de ${AUDIO_FIJO} no es el de la línea base (banco-formatos/audio-fijo.sha256)`);
+    return AUDIO_FIJO;
+  }
+  if (!existsSync(AUDIO_GENERADO) || readdirSync(AUDIO_GENERADO).filter((f) => f.endsWith('.wav')).length !== casos.length) generar(AUDIO_GENERADO);
+  t.diagnostic(`sin el audio congelado en ${AUDIO_FIJO}: se mide audio recién generado; Piper no da el mismo audio dos veces y la cifra puede moverse 1-2 casos`);
+  return AUDIO_GENERADO;
+}
+
 const saltar = faltaModelo.length ? `no está el modelo Parakeet en ${MODELO}; define PRONTO_PARAKEET_DIR` : false;
 
 test('las reglas de formatos aciertan los 40 casos escritos tal cual se dicen (sin audio)', () => {
@@ -50,7 +72,8 @@ test('las reglas de formatos aciertan los 40 casos escritos tal cual se dicen (s
 
 test('banco de formatos: correos, teléfonos, símbolos, webs, horas, euros y % bien escritos', { skip: saltar, timeout: 20 * 60_000 }, async (t) => {
   const casos = leerCasos();
-  if (!existsSync(AUDIO) || readdirSync(AUDIO).filter((f) => f.endsWith('.wav')).length !== casos.length) generar(AUDIO);
+  const AUDIO = audioDelBanco(t, casos);
+  t.diagnostic(`audio: ${AUDIO}`);
   const conPulido = await ollamaResponde();
   if (!conPulido) t.diagnostic(`Ollama no responde o no tiene ${MODELO_PULIDO}: solo se mide sin pulir`);
   const env = { PRONTO_FORMATOS_DIR: AUDIO, PRONTO_NSN_MODELO: MODELO, PRONTO_BANCO_DICCIONARIO: join(RAIZ, 'tests', 'banco-entender', 'diccionario.txt') };
@@ -91,7 +114,6 @@ test('banco de formatos: correos, teléfonos, símbolos, webs, horas, euros y % 
 // «correos-voz» (las 15 frases de su GUION.md, cuando las grabe). Cada carpeta lleva su casos.tsv. Se mide
 // con Parakeet y con Whisper medium, sin pulir, con el diccionario del banco y con «arroba», «Gmail» y
 // «Hotmail» añadidos (¿ayuda guardarlas?). Falla si alguna cifra baja de umbrales-voz.json.
-const DATOS_VOZ = process.env.PRONTO_PRUEBAS_DATOS || 'C:/Users/Txonso/dev/pronto-pruebas/datos';
 const UMBRALES_VOZ = JSON.parse(readFileSync(join(BANCO, 'umbrales-voz.json'), 'utf8'));
 const WHISPER_MEDIUM = join(process.env.APPDATA ?? '', 'Pronto2', 'models', 'whisper', 'ggml-medium-q5_0.bin');
 const DICCIONARIOS = { base: join(RAIZ, 'tests', 'banco-entender', 'diccionario.txt'), correos: join(BANCO, 'diccionario-correos.txt') };

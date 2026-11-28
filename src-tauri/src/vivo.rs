@@ -297,8 +297,14 @@ impl Vista {
     /// las palabras guardadas («Txonso», no «Chonso»), y los correos, teléfonos y horas como se pegarán
     /// (BELTR-PRT-15). Solo texto, sin modelo: no cuesta tiempo.
     pub fn con_diccionario(&self, words: &[crate::models::Word]) -> Vista {
+        self.con_formato(words, crate::text::FormatOpts::default())
+    }
+
+    /// [`Vista::con_diccionario`] con las opciones de formato dadas (el banco de entendimiento mide con
+    /// los números en letra, `banco_entender::FORMATO_BANCO`).
+    pub fn con_formato(&self, words: &[crate::models::Word], formato: crate::text::FormatOpts) -> Vista {
         let f = |t: &str| {
-            let t = crate::text::format_spoken(t);
+            let t = crate::text::format_spoken_con(t, formato);
             if words.is_empty() { t } else { crate::text::apply_dictionary(&t, words) }
         };
         Vista { fixed: f(&self.fixed), partial: f(&self.partial) }
@@ -1240,10 +1246,10 @@ fn tests_simular_con<D: FnMut(&[f32]) -> Option<Result<Timed, String>>>(audio: &
 /// Lo que enseña la Flow bar al soltar (la última vista del texto en vivo), para el banco de
 /// entendimiento (BELTR-PRT-11).
 #[cfg(test)]
-pub(crate) fn tests_vista_al_soltar(engine: &Arc<crate::asr::Engine>, words: &[crate::models::Word], samples: &[f32]) -> String {
+pub(crate) fn tests_vista_al_soltar(engine: &Arc<crate::asr::Engine>, words: &[crate::models::Word], samples: &[f32], formato: crate::text::FormatOpts) -> String {
     let e = engine.clone();
     let (_, vistas) = tests_simular_con(samples, |s: &[f32]| e.transcribe_live(s), PAUSA);
-    vistas.last().map(|v| v.con_diccionario(words)).map(|v| format!("{} {}", v.fixed, v.partial).trim().to_string()).unwrap_or_default()
+    vistas.last().map(|v| v.con_formato(words, formato)).map(|v| format!("{} {}", v.fixed, v.partial).trim().to_string()).unwrap_or_default()
 }
 
 /// Un dictado de punta a punta con el modelo real (pruebas): los ticks mientras «se habla» y, al
