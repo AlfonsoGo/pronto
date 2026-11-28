@@ -83,9 +83,13 @@ fn agente() -> ureq::Agent {
         .build()
 }
 
+/// «MZ» + `n` bytes + la marca de Inno Setup: desde BELTR-PRT-41 `verify_file` solo acepta instaladores
+/// de Inno, así que un falso sin la marca se rechazaba siempre y las sondas medían eso, no lo suyo.
 fn instalador_falso(n: usize) -> Vec<u8> {
     let mut b = b"MZ".to_vec();
     b.extend((0..n).map(|i| (i % 251) as u8));
+    b.extend_from_slice(updater::INNO_MARKER);
+    b.extend_from_slice(b"6.7.0)");
     b
 }
 
