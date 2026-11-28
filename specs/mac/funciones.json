@@ -525,7 +525,8 @@
   "modulos": [
    "detect.rs",
    "auto.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F43",
@@ -538,7 +539,8 @@
    "auto.rs",
    "detect.rs",
    "commands.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F44",
@@ -551,7 +553,8 @@
    "auto.rs",
    "detect.rs",
    "meeting.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F45",
@@ -563,7 +566,8 @@
   "modulos": [
    "meeting.rs",
    "audio.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F46",
@@ -575,7 +579,8 @@
   "modulos": [
    "hotkey.rs",
    "meeting.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F47",
@@ -589,7 +594,8 @@
    "segment.rs",
    "meeting.rs",
    "voiceprint.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F48",
@@ -602,7 +608,8 @@
    "notes.rs",
    "summary.rs",
    "meetingdb.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F49",
@@ -614,7 +621,8 @@
   "modulos": [
    "meeting.rs",
    "commands.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F50",
@@ -627,7 +635,8 @@
    "notes.rs",
    "ollama.rs",
    "meetingdb.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F51",
@@ -639,7 +648,8 @@
   "modulos": [
    "meeting.rs",
    "meetingdb.rs"
-  ]
+  ],
+  "retirada": "2.3.4 (ADR 0001: las reuniones salen de Pronto)"
  },
  {
   "id": "F52",
@@ -787,8 +797,7 @@
    "rutas"
   ],
   "modulos": [
-   "db.rs",
-   "meetingdb.rs"
+   "db.rs"
   ]
  },
  {

@@ -14,7 +14,6 @@ use crate::hotkey::{self, HotkeyEvent, TimedEvent};
 use crate::inject::{self, AppInfo};
 use crate::models::{DictationState, Fixes, HistoryItem, Notice, Settings, Tone};
 use crate::text::{self, Category};
-use crate::meeting::MeetingManager;
 use crate::{contexto, flowbar, media, modeldl, ollama, orden, polish, voiceprint};
 use crossbeam_channel::{after, never, select, Receiver, Sender};
 use parking_lot::{Mutex, RwLock};
@@ -54,8 +53,6 @@ pub struct AppState {
     ui_epoch: AtomicU64,
     /// Hay un dictado o un transform en curso. Compartida con el motor (`Engine::share_dictation_flag`).
     pub active: Arc<AtomicBool>,
-    /// Notetaker: reunión en curso (si la hay).
-    pub meeting: MeetingManager,
     /// Se está grabando un dictado (BELTR-PRT-30): un dictado anterior que acaba entonces espera para pegar.
     pub grabando: AtomicBool,
     /// Dictados en la cola de transcribir y pegar (en curso incluido). Mientras haya, `active` sigue puesta.
@@ -78,7 +75,6 @@ impl AppState {
             tx,
             ui_epoch: AtomicU64::new(0),
             active,
-            meeting: MeetingManager::default(),
             grabando: AtomicBool::new(false),
             pendientes: AtomicUsize::new(0),
             cola,
@@ -246,7 +242,6 @@ impl PreviewBox {
             HotkeyEvent::HoldDown
             | HotkeyEvent::HandsFree
             | HotkeyEvent::Transform(_)
-            | HotkeyEvent::Meeting
             | HotkeyEvent::PasteLast
             | HotkeyEvent::CopyLast => self.discard(true),
         }
@@ -283,9 +278,9 @@ pub fn emit_state_kind(app: &AppHandle, state: &'static str, message: Option<Str
     let _ = app.emit("dictation://state", DictationState { state, message, kind });
 }
 
-/// Estado de reposo de la Flow bar: `meeting` mientras se toman notas, `idle` si no.
-pub fn emit_idle(app: &AppHandle, st: &AppState) {
-    emit_state(app, if st.meeting.is_active() { "meeting" } else { "idle" }, None);
+/// Estado de reposo de la Flow bar.
+pub fn emit_idle(app: &AppHandle, _st: &AppState) {
+    emit_state(app, "idle", None);
 }
 
 pub fn emit_notice(app: &AppHandle, title: &str, body: Option<&str>) {
@@ -644,25 +639,12 @@ impl Controller {
                     eprintln!("[state] {e}");
                 }
             }
-            // Win+Alt+M: si el atajo «mantener» (Win+Alt) ya había empezado a grabar, ese dictado
-            // se descarta en silencio y se alterna la reunión.
-            (HotkeyEvent::Meeting, phase) => {
-                if matches!(phase, Phase::Listening { .. }) {
-                    drop(self.finish_recording());
-                    self.phase = Phase::Idle;
-                    self.st.liberar();
-                    emit_idle(&self.app, &self.st);
-                }
-                if matches!(phase, Phase::Idle | Phase::Listening { .. }) {
-                    crate::meeting::toggle(&self.app, &self.st);
-                }
-            }
             (HotkeyEvent::CopyLast, Phase::Idle) => {
                 if let Err(e) = copy_last(&self.app, &self.st) {
                     eprintln!("[state] {e}");
                 }
             }
-            // Win+Alt+1: igual que la reunión, `Win+Alt` ya arrancó un dictado «mantener» al
+            // Win+Alt+1: `Win+Alt` ya arrancó un dictado «mantener» al
             // pulsarse; ese dictado se descarta en silencio y se lanza el Transform. Sin esto el
             // Transform llegaba en `Listening` y se ignoraba (medido: el texto no cambiaba).
             (HotkeyEvent::Transform(n), phase @ (Phase::Idle | Phase::Listening { hands_free: false })) => {
@@ -908,8 +890,7 @@ impl Controller {
         if settings.sounds {
             media::play_start();
         }
-        // Durante una reunión no se silencia el audio: el loopback ("Ellos") dejaría de oírse.
-        if settings.mute_music && !self.st.meeting.is_active() {
+        if settings.mute_music {
             media::mute_after(MUTE_DELAY);
         }
     }
@@ -2505,9 +2486,9 @@ mod vista_previa {
 
     #[test]
     fn dictar_descarta_la_vista_previa_y_empieza_a_dictar() {
-        // El atajo «mantener», manos libres, otro Transform, la reunión o pegar/copiar último
+        // El atajo «mantener», manos libres, otro Transform o pegar/copiar último
         // descartan (portapapeles de vuelta) y el evento sigue: `then` = se procesa ya en reposo.
-        for ev in [HotkeyEvent::HoldDown, HotkeyEvent::HandsFree, HotkeyEvent::Transform(2), HotkeyEvent::Meeting, HotkeyEvent::PasteLast, HotkeyEvent::CopyLast] {
+        for ev in [HotkeyEvent::HoldDown, HotkeyEvent::HandsFree, HotkeyEvent::Transform(2), HotkeyEvent::PasteLast, HotkeyEvent::CopyLast] {
             let mut b = abierta(Instant::now());
             let o = b.on_hotkey(ev, DESTINO);
             assert_eq!(o, PreviewOutcome::Discard { then: true }, "{ev:?}");
@@ -2598,7 +2579,7 @@ mod carga_transform {
         assert!(interrupts_transform(HotkeyEvent::HoldDown, Phase::Polishing));
         assert!(interrupts_transform(HotkeyEvent::HandsFree, Phase::Polishing));
         // Lo demás no interrumpe nada: ni en Polishing, ni el mismo atajo en otras fases.
-        for ev in [HotkeyEvent::HoldUp, HotkeyEvent::Cancel, HotkeyEvent::PasteLast, HotkeyEvent::CopyLast, HotkeyEvent::Meeting, HotkeyEvent::Transform(1)] {
+        for ev in [HotkeyEvent::HoldUp, HotkeyEvent::Cancel, HotkeyEvent::PasteLast, HotkeyEvent::CopyLast, HotkeyEvent::Transform(1)] {
             assert!(!interrupts_transform(ev, Phase::Polishing), "{ev:?}");
         }
         for phase in [Phase::Idle, Phase::Listening { hands_free: false }, Phase::Listening { hands_free: true }, Phase::Processing] {

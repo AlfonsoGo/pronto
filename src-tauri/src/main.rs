@@ -8,13 +8,11 @@ compile_error!("Pronto solo compila para Windows y macOS");
 mod aisetup;
 mod anclaje;
 mod asr;
-mod auto;
 mod audio;
 mod autostart;
 mod commands;
 mod contexto;
 mod db;
-mod detect;
 mod errlog;
 mod flowbar;
 mod hotkey;
@@ -22,20 +20,15 @@ mod inject;
 #[cfg(target_os = "macos")]
 mod mac;
 mod media;
-mod meeting;
-mod meetingdb;
 mod modeldl;
 mod models;
-mod notes;
 mod ollama;
 mod orden;
 mod perfil;
 mod polish;
 mod pronounce;
-mod segment;
 mod sistema;
 mod state;
-mod summary;
 // Tabla de teclas del Mac: pura, se compila en Mac y en los tests de Windows.
 #[cfg(any(test, target_os = "macos"))]
 mod teclas_mac;
@@ -50,8 +43,6 @@ mod whisper;
 mod banco_entender;
 #[cfg(test)]
 mod rompedor_sondas;
-#[cfg(test)]
-mod rompedor_reuniones;
 #[cfg(test)]
 mod rompedor_dictado;
 #[cfg(test)]
@@ -93,25 +84,16 @@ fn db_maintenance(app: &tauri::AppHandle, st: &Arc<AppState>) -> anyhow::Result<
     Ok(())
 }
 
-/// Purga del audio caducado y cierre de las reuniones que quedaron a medias. Un paso que falla se
-/// registra y no se salta el otro.
+/// Purga del audio caducado. Las reuniones guardadas (de antes de la 2.3.4, ADR 0001) no se tocan.
 fn startup_cleanup(db: &Db, days: u32) {
     if let Err(e) = db.purge_audio(days) {
         errlog::error("main", format!("purga del audio caducado: {e}"));
-    }
-    // Una reunión que quedó grabando o a medio procesar (la app se cerró) queda para reintentar.
-    match db.close_orphan_meetings() {
-        Ok(0) => {}
-        Ok(n) => eprintln!("[main] {n} reunión(es) sin cerrar recuperadas"),
-        Err(e) => errlog::error("main", format!("reuniones sin cerrar: {e}")),
     }
 }
 
 /// Ajustes guardados que hay que corregir al arrancar, y se guardan ya corregidos:
 /// - Ollama en otro equipo (de una versión que lo dejaba): vuelve a la de fábrica y se devuelve el aviso
 ///   que enseñar una vez (la siguiente vez ya es la de fábrica). Decisión de Txonso, 23-oct-2026, regla 1.
-/// - `meetingAutoConfirmed`: quien ya tiene reuniones grabadas viene de una versión que grababa sin
-///   preguntar y no se ve preguntado de repente (decisión de Txonso, 23-oct-2026).
 fn fix_stored_settings(db: &Db, settings: &mut models::Settings) -> Option<String> {
     let mut changed = false;
     let mut aviso = None;
@@ -119,13 +101,6 @@ fn fix_stored_settings(db: &Db, settings: &mut models::Settings) -> Option<Strin
         changed = true;
         errlog::error("main", "los ajustes traían Ollama fuera de este PC: se vuelve a la dirección de fábrica");
         aviso = Some(format!("Tus ajustes apuntaban a «{host}», que no es de este equipo. Pronto la ha cambiado por {}.", settings.ollama_url));
-    }
-    if !settings.meeting_auto_confirmed {
-        let meetings = db.list_meetings(None, 1, 0).map(|m| m.len()).unwrap_or(0);
-        if auto::confirmed_with_history(false, meetings) {
-            settings.meeting_auto_confirmed = true;
-            changed = true;
-        }
     }
     // Estadísticas de uso: un aviso de otra tanda no vale, y la marca de envío (con el UUID fijo de
     // antes, que se borra) se pone al día con el interruptor y el aviso.
@@ -228,17 +203,7 @@ fn main() {
             commands::list_monitors,
             commands::open_hub,
             commands::open_settings,
-            commands::start_meeting,
-            commands::stop_meeting,
-            commands::meeting_status,
-            commands::list_meetings,
-            commands::get_meeting,
-            commands::rename_meeting,
-            commands::delete_meeting,
-            commands::retry_summary,
-            commands::ask_meetings,
-            commands::export_meeting,
-            commands::toggle_action_item,
+            commands::has_saved_meetings,
             commands::open_error_log,
             sistema::platform_info,
             sistema::request_permission,
@@ -318,7 +283,6 @@ fn main() {
             if let Err(e) = db_maintenance(&handle, &st_for_init) {
                 errlog::error("main", format!("mantenimiento: {e}"));
             }
-            meeting::spawn_detector(handle.clone(), st_for_init.clone());
             flowbar::init(&handle, flowbar::rest_visible(&settings));
             // Si arrancamos con la barra oculta temporalmente, vuelve sola cuando toque.
             if !flowbar::rest_visible(&settings) && settings.show_flow_bar {
@@ -365,16 +329,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn un_fallo_de_la_purga_no_se_salta_las_reuniones_sin_cerrar() {
-        let db = Db::open_memory().unwrap();
-        let m = db.create_meeting("Sin cerrar", None).unwrap();
-        db.conn.lock().execute_batch("DROP TABLE history").unwrap(); // la purga falla
-        assert!(db.purge_audio(14).is_err());
-        startup_cleanup(&db, 14);
-        assert_eq!(db.get_meeting(m.id).unwrap().unwrap().summary_status, "failed");
-    }
-
-    #[test]
     fn al_arrancar_una_ollama_remota_guardada_vuelve_a_la_de_fabrica() {
         let db = Db::open_memory().unwrap();
         let mut s = models::Settings { ollama_url: "http://192.168.1.50:11434".into(), ..models::Settings::default() };
@@ -388,17 +342,4 @@ mod tests {
         assert_eq!(fix_stored_settings(&db, &mut again), None);
     }
 
-    #[test]
-    fn quien_ya_tiene_reuniones_arranca_como_confirmado_y_quien_no_la_primera_vez_pregunta() {
-        let db = Db::open_memory().unwrap();
-        let mut s = db.load_settings();
-        assert!(!s.meeting_auto_confirmed);
-        assert_eq!(fix_stored_settings(&db, &mut s), None);
-        assert!(!s.meeting_auto_confirmed, "sin reuniones: se le preguntará la primera vez");
-        assert!(!db.load_settings().meeting_auto_confirmed);
-        db.create_meeting("Una de antes", None).unwrap();
-        assert_eq!(fix_stored_settings(&db, &mut s), None);
-        assert!(s.meeting_auto_confirmed, "con reuniones grabadas cuenta como confirmado");
-        assert!(db.load_settings().meeting_auto_confirmed, "y se guarda");
-    }
 }
