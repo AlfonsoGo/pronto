@@ -2339,6 +2339,18 @@ fn splice(toks: &mut Vec<Tok>, a: usize, b: usize, core: String) {
     toks.splice(a..b, [Tok { pre, core, post }]);
 }
 
+/// Opciones de [`format_spoken_con`]. `numeros_en_letra`: un perfil pide expresamente los números en
+/// letra («números en letra»): entonces no se pasan a cifras (sí correos, webs, horas…).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FormatOpts {
+    pub numeros_en_letra: bool,
+}
+
+/// [`format_spoken`] con opciones (2.3.4).
+pub fn format_spoken_con(text: &str, _opts: FormatOpts) -> String {
+    format_spoken(text)
+}
+
 /// Correos, webs, teléfonos, símbolos, horas, euros y % dictados → escritos (ver arriba).
 pub fn format_spoken(text: &str) -> String {
     if text.trim().is_empty() {

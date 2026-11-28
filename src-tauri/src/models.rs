@@ -50,6 +50,30 @@ impl Default for Styles {
     }
 }
 
+/// Perfil (2.3.4): un estilo propio que la persona escribe en una frase («tuteo, sin emojis»).
+/// Hay como mucho [`MAX_PROFILES`], de [`MAX_PROFILE_CHARS`] caracteres. Necesita el pulido con IA;
+/// sin él, se escribe como Normal (`Tone::Casual`). Lo aplica `perfil.rs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+}
+
+pub const MAX_PROFILES: usize = 5;
+pub const MAX_PROFILE_CHARS: usize = 300;
+
+/// Qué perfil usa cada fila de «Cómo escribe» (`None` = el estilo fijo de `Styles`). `other` es el
+/// estilo de siempre; `email` y `personal` (WhatsApp y chats) solo cuentan con `style_by_app`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StyleProfiles {
+    pub other: Option<String>,
+    pub email: Option<String>,
+    pub personal: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkey {
@@ -191,6 +215,18 @@ pub struct Settings {
     pub auto_update: bool,
     /// Estadísticas de uso (`uso.rs`): `None` = aún no ha decidido, y sin un `Some(true)` no sale nada.
     pub usage_stats: Option<bool>,
+    /// «Cambiar según dónde escribo» (Cómo escribe): con él, Correo y WhatsApp/chats llevan su estilo.
+    pub style_by_app: bool,
+    /// Perfiles propios (máx. 5) y cuál usa cada fila.
+    pub profiles: Vec<Profile>,
+    pub style_profiles: StyleProfiles,
+    /// Contexto de pantalla (`contexto.rs`): lee el texto junto al cursor para dar pistas a Whisper.
+    /// Windows: encendido de entrada; Mac: apagado.
+    pub screen_context: bool,
+    /// Orden por voz (`orden.rs`): con texto seleccionado, lo dicho con el atajo es una orden.
+    pub voice_command: bool,
+    /// Versión en la que se enseñó el aviso de estadísticas («Entendido»). `None` = no se ha visto.
+    pub usage_notice_version: Option<String>,
 }
 
 /// Modelo de IA local de fábrica (Ollama): pequeño, para que valga en cualquier PC.
@@ -242,6 +278,12 @@ impl Default for Settings {
             history_retention_days: 0,
             auto_update: true,
             usage_stats: None,
+            style_by_app: true,
+            profiles: Vec::new(),
+            style_profiles: StyleProfiles::default(),
+            screen_context: cfg!(windows),
+            voice_command: true,
+            usage_notice_version: None,
         }
     }
 }
