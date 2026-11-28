@@ -43,8 +43,10 @@ const saltar = faltaModelo.length
 
 test(`03 velocidad: transcribir ~15 s con Parakeet ≤ ${LINEA_BASE_MS} ms × ${MARGEN} (p50 de 5)`, { skip: saltar, timeout: 30 * 60_000 }, (t) => {
   assert.ok(asegurarWav(), `no hay audio de prueba en ${WAV} y no se pudo generar`);
-  const r = cargoTest('nsn_velocidad', { env: { PRONTO_NSN_WAV: WAV, PRONTO_NSN_MODELO: MODELO, PRONTO_NSN_RUNS: '5' } });
-  exigirCargoVerde(assert, r, 'nsn_velocidad');
+  // Solo el de Parakeet: «nsn_velocidad» a secas también corre los otros tests del módulo (el de Whisper
+  // sin modelo dice NSN_OMITIDO, y el de disponibilidad carga otro Parakeet mientras se mide).
+  const r = cargoTest('nsn_velocidad_parakeet', { env: { PRONTO_NSN_WAV: WAV, PRONTO_NSN_MODELO: MODELO, PRONTO_NSN_RUNS: '5' } });
+  exigirCargoVerde(assert, r, 'nsn_velocidad_parakeet');
   const linea = (k) => (r.salida.match(new RegExp(`^${k}=(.*)$`, 'm')) ?? [])[1];
   assert.ok(!r.salida.includes('NSN_OMITIDO'), 'el test de Rust no midió (faltan variables)');
   const asr = linea('NSN_TRANSCRIPCION_MS').split(',').map(Number);
