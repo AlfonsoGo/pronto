@@ -134,6 +134,28 @@ test('01 privacidad: Ollama en loopback por defecto y el actualizador solo baja 
   for (const n of ['solo_sale_la_lista_cerrada', 'programa_principal_solo_de_la_lista', 'sin_si_no_hay_codigo_ni_envio', 'lo_anterior_al_si_no_sale_ni_el_mismo_dia', 'retirar_borra_el_codigo_y_volver_da_otro', 'un_no_con_codigo_viejo_y_un_si_sin_codigo_se_arreglan_al_arrancar', 'las_copias_no_guardan_el_codigo', 'retirar_a_mitad_de_lote_corta_lo_que_falta', 'retirar_con_un_envio_en_vuelo_no_deja_restos', 'una_redireccion_no_se_sigue']) {
     assert.match(r.salida, new RegExp(`nsn_privacidad_uso_${n} \\.\\.\\. ok`), `falta la prueba de estadísticas «${n}»`);
   }
+  // Contexto de pantalla (2.3.4): en un campo de contraseña no se lee nada.
+  assert.match(r.salida, /nsn_privacidad_contexto_contrasena_no_lee_nada \.\.\. ok/, 'falta la prueba del campo de contraseña');
+});
+
+// Contexto de pantalla (2.3.4, BELTR-PRT-43): lo leído de la app activa (selección, texto junto al cursor y
+// sus pistas) solo vive en memoria. Ni base, ni log, ni errlog: ningún eprintln!/println!/errlog del código
+// de producción que lo trata lleva esos valores.
+test('01 privacidad: el contexto de pantalla no se guarda ni se escribe en el log', () => {
+  const vigilados = ['src-tauri/src/contexto.rs', 'src-tauri/src/mac/contexto.rs', 'src-tauri/src/state.rs'];
+  const prod = rustDeProduccion().filter((f) => vigilados.includes(f.fichero.replaceAll('\\', '/')));
+  assert.equal(prod.length, vigilados.length, `faltan ficheros: ${prod.map((f) => f.fichero)}`);
+  const malos = [];
+  for (const { fichero, texto } of prod) {
+    for (const linea of texto.split(/\r?\n/)) {
+      if (/(eprintln!|println!|errlog::|log::)/.test(linea) && /\b(cerca|seleccion|pistas|lectura|dicho|selected)\b/.test(linea)) malos.push(`${fichero}: ${linea.trim()}`);
+    }
+  }
+  assert.deepEqual(malos, [], `Texto del contexto de pantalla en el log:\n${malos.join('\n')}`);
+  // Y no llega a la base: `contexto::` no se usa en db.rs, errlog.rs ni uso.rs.
+  for (const f of rustDeProduccion().filter((x) => /(db|errlog|uso)\.rs$/.test(x.fichero))) {
+    assert.doesNotMatch(f.texto, /contexto::/, `${f.fichero} usa el contexto de pantalla`);
+  }
 });
 
 // Decisión de Txonso (23-oct-2026): Ollama solo en este PC. Una URL que no sea de este PC (loopback) es un error
