@@ -1656,6 +1656,9 @@ impl Db {
         }
         settings.model_dir = crate::modeldl::resolve_dir(&settings.model_dir);
         migrate_ai_models(&mut settings);
+        // «Cómo escribe» de la 2.3.4 (`models::migrar_como_escribe`): fuera «Con energía», la fila de
+        // chats toma `personal`, perfiles dentro de sus límites.
+        migrar_como_escribe(&mut settings);
         settings
     }
 
