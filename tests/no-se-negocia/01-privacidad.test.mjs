@@ -136,6 +136,7 @@ test('01 privacidad: Ollama en loopback por defecto y el actualizador solo baja 
   }
   // Contexto de pantalla (2.3.4): en un campo de contraseña no se lee nada.
   assert.match(r.salida, /nsn_privacidad_contexto_contrasena_no_lee_nada \.\.\. ok/, 'falta la prueba del campo de contraseña');
+  assert.match(r.salida, /nsn_privacidad_orden_copia_solo_sin_contrasena_y_sin_texto_accesible \.\.\. ok/, 'falta la prueba del Ctrl+C de la Orden por voz');
 });
 
 // Contexto de pantalla (2.3.4, BELTR-PRT-43): lo leído de la app activa (selección, texto junto al cursor y

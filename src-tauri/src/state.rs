@@ -951,7 +951,12 @@ impl Controller {
         // El plazo de la lectura (150 ms) ya pasó al soltar (≥ 300 ms): esto no espera.
         let lectura = pendiente.and_then(|p| p.esperar());
         let pistas = pistas_de(&settings, lectura.as_ref());
-        if let Some(seleccion) = seleccion_para_orden(&settings, lectura.as_ref()) {
+        let seleccion = seleccion_para_orden(&settings, lectura.as_ref()).or_else(|| {
+            // La app no deja ver la selección (Bloc de notas de Windows 11, Edit clásico): se copia con un
+            // Ctrl+C y el portapapeles vuelve como estaba. Sin selección, el Ctrl+C no hace nada y se dicta.
+            puede_copiar_seleccion(&settings, lectura.as_ref(), &target.exe).then(|| inject::copiar_seleccion(ESPERA_COPIA)).flatten()
+        });
+        if let Some(seleccion) = seleccion {
             // Orden por voz: lo dicho se aplica a la selección y el resultado espera Enter (regla 7).
             self.start_orden(samples, duration_ms, seleccion, pistas, target, ventana);
             return;
@@ -1054,7 +1059,8 @@ impl Controller {
 
     /// Orden por voz: transcribe lo dicho, se lo pasa a la IA con la selección (`orden::ejecutar`) y deja
     /// el resultado para la vista previa, como un Transform: solo se pega con Enter (regla 7). Si falla,
-    /// aviso en la Flow bar y no se pega nada; la selección del usuario no se toca (no hubo Ctrl+C).
+    /// aviso en la Flow bar y no se pega nada; la selección del usuario no se toca (si hubo Ctrl+C para leerla,
+    /// el portapapeles ya volvió como estaba).
     fn start_orden(&mut self, samples: Vec<f32>, duration_ms: i64, seleccion: String, pistas: Vec<String>, target: AppInfo, ventana: isize) {
         self.phase = Phase::Polishing;
         self.st.active.store(true, Ordering::SeqCst);
@@ -1250,6 +1256,18 @@ fn pistas_de(settings: &Settings, lectura: Option<&contexto::Lectura>) -> Vec<St
         Some(l) if settings.screen_context => l.pistas.clone(),
         _ => Vec::new(),
     }
+}
+
+/// Lo que espera el Ctrl+C de [`inject::copiar_seleccion`] a que la app ponga la selección en el
+/// portapapeles. Solo se espera entero sin selección, y solo en apps que no dejan ver la selección.
+const ESPERA_COPIA: Duration = Duration::from_millis(120);
+
+/// ¿Se puede copiar la selección con Ctrl+C para una Orden por voz? Solo si la app NO contestó sobre la
+/// selección (un campo sin texto accesible; si contestó «no hay», no hay) y el campo no es de
+/// contraseña: sin lectura (contraseña, o no se sabe, o plazo vencido) no se copia nada (regla 1). Nunca
+/// en terminales, hojas de cálculo ni editores de código (`inject::ctrl_c_peligroso`).
+fn puede_copiar_seleccion(settings: &Settings, lectura: Option<&contexto::Lectura>, exe: &str) -> bool {
+    cfg!(windows) && settings.voice_command && lectura.is_some_and(|l| !l.seleccion_sabida && l.seleccion.is_none()) && !inject::ctrl_c_peligroso(exe)
 }
 
 /// ¿Es una Orden por voz? Con `voice_command` encendido y texto seleccionado al pulsar el atajo, la
@@ -3190,7 +3208,7 @@ mod nsn_ia_orden {
     use super::*;
 
     fn lectura(sel: Option<&str>, cerca: &str) -> contexto::Lectura {
-        contexto::Lectura { seleccion: sel.map(String::from), cerca: cerca.into(), pistas: contexto::pistas(cerca) }
+        contexto::Lectura { seleccion: sel.map(String::from), cerca: cerca.into(), pistas: contexto::pistas(cerca), seleccion_sabida: true }
     }
 
     #[test]
@@ -3309,6 +3327,25 @@ mod nsn_ia_orden {
         assert_eq!(seleccion_para_orden(&s, None), None, "sin lectura (contraseña, plazo vencido, sin permiso): dictado");
         s.voice_command = false;
         assert_eq!(seleccion_para_orden(&s, Some(&lectura(Some("texto"), ""))), None);
+    }
+
+    /// Orden por voz en apps que no dejan ver la selección (2.3.4): el Ctrl+C solo con un campo que dijo
+    /// NO ser de contraseña y que no contestó sobre la selección; nunca sin lectura (contraseña, no se sabe,
+    /// plazo vencido), nunca si la app dijo «no hay selección», ni en terminales, Excel o editores de código.
+    #[test]
+    fn nsn_privacidad_orden_copia_solo_sin_contrasena_y_sin_texto_accesible() {
+        let mut s = Settings::default();
+        s.voice_command = true;
+        let ciega = contexto::Lectura { seleccion_sabida: false, ..Default::default() };
+        let sabe = contexto::Lectura { seleccion_sabida: true, ..Default::default() };
+        assert_eq!(puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe"), cfg!(windows), "Bloc de notas de Windows 11: se copia");
+        assert!(!puede_copiar_seleccion(&s, None, "Notepad.exe"), "sin lectura (contraseña o no se sabe): no se copia");
+        assert!(!puede_copiar_seleccion(&s, Some(&sabe), "Notepad.exe"), "la app dijo que no hay selección: no se copia");
+        for exe in ["WindowsTerminal.exe", "cmd.exe", "powershell.exe", "EXCEL.EXE", "Code.exe", "explorer.exe"] {
+            assert!(!puede_copiar_seleccion(&s, Some(&ciega), exe), "{exe}: un Ctrl+C ahí hace otra cosa");
+        }
+        s.voice_command = false;
+        assert!(!puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe"), "Orden por voz apagada: nada");
     }
 
     fn p_de(x: &[&str]) -> Vec<String> {

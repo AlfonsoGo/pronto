@@ -37,6 +37,9 @@ pub struct Lectura {
     pub cerca: String,
     /// Pistas para Whisper sacadas de `cerca` ([`pistas`]), ya en el hilo lector: al soltar no cuesta nada.
     pub pistas: Vec<String>,
+    /// La app contestó sobre la selección (hay o no hay). `false` en un campo sin texto accesible (el Bloc
+    /// de notas de Windows 11, un Edit clásico): ahí la selección se copia con Ctrl+C (`state.rs`).
+    pub seleccion_sabida: bool,
 }
 
 /// Qué hace falta leer: la selección (Orden por voz) y/o el texto cercano (pistas).
@@ -73,13 +76,14 @@ pub(crate) fn leer_de(el: &dyn Elemento, quiero: Quiero) -> Option<Lectura> {
     if !quiero.algo() || el.es_contrasena() != Some(false) {
         return None;
     }
-    let seleccion = if quiero.seleccion { el.seleccion(MAX_SELECCION).map(|s| recortar(&s, MAX_SELECCION)).filter(|s| !s.trim().is_empty()) } else { None };
+    let leida = if quiero.seleccion { el.seleccion(MAX_SELECCION) } else { None };
+    let seleccion_sabida = leida.is_some();
+    let seleccion = leida.map(|s| recortar(&s, MAX_SELECCION)).filter(|s| !s.trim().is_empty());
     let cerca = if quiero.cerca { el.cerca(MAX_CERCA).map(|s| recortar(&s, MAX_CERCA)).unwrap_or_default() } else { String::new() };
-    if seleccion.is_none() && cerca.trim().is_empty() {
-        return None;
-    }
+    // Sin nada leído también se devuelve la lectura: dice que el campo NO es de contraseña y si la app
+    // contestó sobre la selección (sin eso, `state.rs` no sabría si puede copiarla con Ctrl+C).
     let pistas = pistas(&cerca);
-    Some(Lectura { seleccion, cerca, pistas })
+    Some(Lectura { seleccion, cerca, pistas, seleccion_sabida })
 }
 
 fn recortar(s: &str, max: usize) -> String {
@@ -666,10 +670,10 @@ mod tests {
             assert_eq!(el.leidas.load(Ordering::SeqCst), 0, "campo de contraseña ({c:?}): ni se pregunta por el texto");
         }
         let el = Falso { contrasena: Some(false), leidas: AtomicUsize::new(0) };
-        assert_eq!(leer_de(&el, todo), Some(Lectura { seleccion: Some("texto elegido".into()), cerca: "hola Marta".into(), pistas: vec!["Marta".into()] }));
+        assert_eq!(leer_de(&el, todo), Some(Lectura { seleccion: Some("texto elegido".into()), cerca: "hola Marta".into(), pistas: vec!["Marta".into()], seleccion_sabida: true }));
         // Solo lo que piden los ajustes.
         let el = Falso { contrasena: Some(false), leidas: AtomicUsize::new(0) };
-        assert_eq!(leer_de(&el, Quiero { seleccion: false, cerca: true }), Some(Lectura { seleccion: None, cerca: "hola Marta".into(), pistas: vec!["Marta".into()] }));
+        assert_eq!(leer_de(&el, Quiero { seleccion: false, cerca: true }), Some(Lectura { seleccion: None, cerca: "hola Marta".into(), pistas: vec!["Marta".into()], seleccion_sabida: false }));
         assert_eq!(el.leidas.load(Ordering::SeqCst), 1);
         let el = Falso { contrasena: Some(false), leidas: AtomicUsize::new(0) };
         assert_eq!(leer_de(&el, Quiero::default()), None);
@@ -701,7 +705,7 @@ mod tests {
             || {},
             Box::new(move |_q| {
                 std::thread::sleep(espera);
-                Some(Lectura { seleccion: Some("sel".into()), cerca: "Hola Iker".into(), pistas: vec!["Iker".into()] })
+                Some(Lectura { seleccion: Some("sel".into()), cerca: "Hola Iker".into(), pistas: vec!["Iker".into()], seleccion_sabida: true })
             }),
         )
         .unwrap()

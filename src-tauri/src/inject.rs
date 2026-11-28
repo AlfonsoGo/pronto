@@ -678,3 +678,66 @@ pub fn capture_selection() -> Result<String, String> {
         }
     }
 }
+/// Apps en las que un Ctrl+C sin selección hace algo: en una terminal corta el programa en marcha; en
+/// Excel copia la celda; en los editores de código copia la línea entera (y parecería una selección).
+/// Ahí la Orden por voz solo funciona si la app deja ver la selección (UI Automation).
+pub fn ctrl_c_peligroso(exe: &str) -> bool {
+    const APPS: &[&str] = &[
+        // Terminales.
+        "windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe",
+        "wsl.exe", "bash.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe", "putty.exe", "kitty.exe", "hyper.exe",
+        "tabby.exe", "warp.exe", "mobaxterm.exe", "termius.exe",
+        // Hojas de cálculo.
+        "excel.exe", "scalc.exe", "soffice.bin",
+        // Editores de código (Ctrl+C sin selección copia la línea).
+        "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "devenv.exe", "idea64.exe", "pycharm64.exe",
+        "rider64.exe", "webstorm64.exe", "clion64.exe", "goland64.exe", "rustrover64.exe", "phpstorm64.exe",
+        "datagrip64.exe", "studio64.exe", "sublime_text.exe", "zed.exe",
+        // El Explorador copia archivos.
+        "explorer.exe",
+    ];
+    let e = exe.trim().to_lowercase();
+    APPS.contains(&e.as_str())
+}
+
+/// Copia la selección de la app con foco con un Ctrl+C y devuelve el portapapeles del usuario tal como
+/// estaba, enseguida (2.3.4: la Orden por voz en apps que no dejan ver la selección, como el Bloc de
+/// notas de Windows 11). `None` si no había selección (el Ctrl+C no cambió el portapapeles en `espera`),
+/// si las teclas del atajo siguen pulsadas o si hay un pegado a medias de devolver el portapapeles.
+#[cfg(windows)]
+pub fn copiar_seleccion(espera: Duration) -> Option<String> {
+    // Un pegado anterior aún tiene que devolver el portapapeles del usuario: no se toca.
+    if PENDING.lock().is_some() {
+        return None;
+    }
+    // Con Win o Alt aún abajo, el Ctrl+C llegaría como Win+Alt+Ctrl+C.
+    if !wait_modifiers_released(Duration::from_millis(250)) {
+        return None;
+    }
+    let original = read_clipboard()?;
+    let antes = clipboard_seq();
+    send_keys(&[(SHORTCUT_MOD, false), (0x43, false), (0x43, true), (SHORTCUT_MOD, true)]);
+    let t0 = Instant::now();
+    let mut cambio = false;
+    while t0.elapsed() < espera {
+        if clipboard_seq() != antes {
+            cambio = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !cambio {
+        return None;
+    }
+    // La app puede escribir varios formatos seguidos: un respiro y se lee el texto.
+    std::thread::sleep(Duration::from_millis(20));
+    let texto = arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok()).filter(|t| !t.trim().is_empty());
+    restore_clipboard(Some(original));
+    texto
+}
+
+#[cfg(not(windows))]
+pub fn copiar_seleccion(_espera: Duration) -> Option<String> {
+    None
+}
+
