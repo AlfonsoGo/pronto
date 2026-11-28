@@ -25,3 +25,6 @@ e2e/results/*.png
 e2e/rompedor/capturas/
 tests/banco-entender/audio/
 tests/banco-formatos/audio/
+
+# Certificado de firma del Mac (scripts/mac/crear-certificado.sh): nunca al repositorio
+certificado-pronto/

@@ -260,6 +260,7 @@ fn rompedor_guardar_con_base_ocupada_espera() {
 
 /// Arranque con la base cogida 1 s por otro proceso (fichero abierto sin compartir, o conexión con
 /// `locking_mode=EXCLUSIVE`): `Db::open` espera y abre.
+#[cfg(windows)]
 #[test]
 fn rompedor_arranque_con_base_cogida_espera() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -721,7 +722,9 @@ fn rompedor_actualizador_goteo_sin_plazo() {
 /// `fetch_latest` contra respuestas hostiles: JSON de 5 MB, servidor mudo, tags y nombres raros.
 #[test]
 fn rompedor_actualizador_respuestas_hostiles() {
-    use crate::updater::{fetch_latest, parse_release, parse_version, url_allowed};
+    use crate::updater::{fetch_latest, parse_version, url_allowed};
+    // Estos JSON traen el `.exe` de Windows: se elige como en Windows también al probar en Mac.
+    let parse_release = |j: &str| crate::updater::parse_release_for(j, crate::updater::Os::Windows);
     // Servidor mudo: acepta y no contesta.
     let mudo = servir(|s, _| {
         std::thread::sleep(Duration::from_secs(40));
@@ -1136,6 +1139,7 @@ fn rompedor_b_wal_bueno_con_borrado_legitimo_se_aparta() {
 /// restauración o sincronización, o un programa que los tiene abiertos). `guard_foreign_wal` trata
 /// cualquier error que no sea BUSY/LOCKED al leer «la vista con el -wal» como `(0, 0)`, es decir,
 /// como `-wal` ajeno. Se mira qué variantes apartan un `-wal` bueno (datos recientes fuera).
+#[cfg(windows)]
 #[test]
 fn rompedor_b_wal_bueno_con_ficheros_raros() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -1745,6 +1749,10 @@ fn rompedor_retencion_flecha_intermedia_borra() {
 /// cortacircuitos (`ollama.rs` `circuit::watch`) pregunta a `/api/tags` a los 5 s y, como contesta, lo cierra.
 #[test]
 fn rompedor_pulido_ollama_vivo_generacion_atascada() {
+    // En fila con las demás pruebas del cortacircuitos y con sus tiempos de fábrica: otra que los acorta en
+    // paralelo cerraba el circuito antes de tiempo (salió en el Mac de GitHub, 20-nov-2026).
+    let _serie = crate::ollama::circuit::lock_for_tests();
+    crate::ollama::circuit::set_timing_for_tests(Duration::from_secs(60), Duration::from_secs(5));
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let generate = Arc::new(AtomicUsize::new(0));
