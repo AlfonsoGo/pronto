@@ -9,6 +9,13 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// Marca (en `history.transform`) de un dictado vacío: no se oyó voz (2.3.4). No sale en el historial ni
+/// en las cifras (que cuentan `transform IS NULL`). Lleva un carácter de uso privado para que ningún
+/// Transform del usuario se llame igual.
+pub const SIN_VOZ: &str = "\u{E000}sin-voz";
+/// Días que se guarda el audio de un dictado vacío.
+pub const SIN_VOZ_DIAS: i64 = 7;
+
 /// El modelo de IA de fábrica pasó de `qwen2.5:7b` a `qwen3:1.7b`. Solo se migra lo guardado que
 /// valga exactamente el antiguo de fábrica; un modelo elegido a mano se respeta.
 fn migrate_ai_models(s: &mut Settings) {
@@ -1601,6 +1608,8 @@ impl Db {
     // ------------------------------------------------------------ ajustes
 
     /// Lee los ajustes; migra las filas antiguas (`removeFillers`/`backtrack` -> `cleanupLevel`).
+    /// Ajustes guardados. Lo que no estaba guardado toma su valor de fábrica, salvo el motor de voz: de
+    /// fábrica es Whisper desde la 2.3.4, pero quien instaló antes sin elegir sigue en Parakeet.
     pub fn load_settings(&self) -> Settings {
         let json: Option<String> = self
             .conn
@@ -1616,6 +1625,9 @@ impl Db {
         }
         // Un modelo de Whisper que ya no existe (large-v3 y large-v3-turbo, quitados en BELTR-PRT-12)
         // pasa al de fábrica (medium).
+        if value.get("asrEngine").is_none() {
+            settings.asr_engine = "parakeet".into();
+        }
         if !crate::whisper::MODELS.iter().any(|m| m.id == settings.whisper_model) {
             settings.whisper_model = crate::whisper::DEFAULT_MODEL.into();
         }
@@ -1723,12 +1735,13 @@ impl Db {
         let needle = query.map(str::trim).filter(|q| !q.is_empty()).map(crate::text::fold);
         let run = |conn: &Connection| -> Result<Vec<HistoryItem>> {
             let filter = if needle.is_some() { "fold_has(text, ?1) OR fold_has(app, ?1)" } else { "?1 IS NULL" };
+            // Los dictados vacíos (sin voz, `SIN_VOZ`) no salen en el historial.
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {HISTORY_COLS} FROM history
-                 WHERE ({filter})
+                 WHERE ({filter}) AND (transform IS NULL OR transform <> ?4)
                  ORDER BY id DESC LIMIT ?2 OFFSET ?3"
             ))?;
-            let rows = stmt.query_map(params![needle, limit.clamp(1, 1000), offset.max(0)], history_row)?;
+            let rows = stmt.query_map(params![needle, limit.clamp(1, 1000), offset.max(0), SIN_VOZ], history_row)?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         };
         if needle.is_some() {
@@ -1943,10 +1956,18 @@ impl Db {
                 None => return Ok(0),
             }
         };
+        // El audio de un dictado vacío (sin voz) dura como mucho `SIN_VOZ_DIAS` (2.3.4).
+        let cutoff_sin_voz = match Local::now().checked_sub_signed(Duration::days(SIN_VOZ_DIAS)) {
+            Some(d) if days == 0 || days as i64 > SIN_VOZ_DIAS => d.to_rfc3339(),
+            _ => cutoff.clone(),
+        };
         let ids: Vec<(i64, String)> = {
             let conn = self.conn.lock();
-            let mut stmt = conn.prepare("SELECT id, created_at FROM history WHERE created_at < ?1 AND has_audio = 1")?;
-            let ids: Vec<(i64, String)> = stmt.query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at FROM history WHERE has_audio = 1 AND (created_at < ?1 OR (transform = ?3 AND created_at < ?2))",
+            )?;
+            let ids: Vec<(i64, String)> =
+                stmt.query_map(params![cutoff, cutoff_sin_voz, SIN_VOZ], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
             for (id, _) in &ids {
                 conn.execute("UPDATE history SET has_audio = 0 WHERE id = ?1", params![id])?;
             }
@@ -2454,6 +2475,51 @@ mod tests {
 
     fn nuevo<'a>(text: &'a str, app: &'a str, ms: i64, words: i64) -> NewHistory<'a> {
         NewHistory { polished: false, text, raw: text, app, duration_ms: ms, words, fixes: Fixes::default(), transform: None }
+    }
+
+    /// 2.3.4: un dictado vacío (sin voz) no sale en el historial ni en las cifras, pero su fila sigue en la
+    /// base (ocultar no es borrar) y su audio se borra a los 7 días aunque el usuario guarde 14.
+    #[test]
+    fn dictado_vacio_oculto_y_su_audio_dura_7_dias() {
+        let db = Db::open_memory().unwrap();
+        let normal = db.add_history(&nuevo("hola", "Code", 1000, 1)).unwrap();
+        let vacio = db.add_history(&NewHistory { transform: Some(SIN_VOZ), ..nuevo("", "Code", 1500, 0) }).unwrap();
+        let ids = |q: Option<&str>| db.list_history(q, 100, 0).unwrap().iter().map(|h| h.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), vec![normal.id]);
+        assert_eq!(ids(Some("code")), vec![normal.id], "la búsqueda tampoco lo enseña");
+        assert!(db.get_history(vacio.id).unwrap().is_some(), "la fila sigue en la base");
+        assert_eq!(db.last_history_text().as_deref(), Some("hola"));
+        // Hace 8 días los dos, con audio: con 14 días de audio, solo se borra el del vacío.
+        let viejo = (Local::now() - Duration::days(8)).to_rfc3339();
+        for id in [normal.id, vacio.id] {
+            db.conn.lock().execute("UPDATE history SET created_at = ?2 WHERE id = ?1", params![id, viejo]).unwrap();
+            write_new(&audio_path(id, &viejo).unwrap(), &crate::audio::encode_wav(&[0.1; 160])).unwrap();
+            db.set_has_audio(id, true).unwrap();
+        }
+        assert_eq!(db.purge_audio(14).unwrap(), 1);
+        assert!(db.get_history(normal.id).unwrap().unwrap().has_audio);
+        let v = db.get_history(vacio.id).unwrap().unwrap();
+        assert!(!v.has_audio && existing_audio_path(v.id, &v.created_at).is_none(), "el audio del vacío sigue ahí");
+        // Con menos días que 7, manda lo que eligió el usuario.
+        assert_eq!(db.purge_audio(3).unwrap(), 1);
+        remove_audio_file((normal.id, viejo));
+    }
+
+    /// 2.3.4: Whisper es el motor de fábrica de una instalación nueva; quien ya tenía ajustes guardados sin
+    /// motor elegido (de antes de Whisper) sigue en Parakeet, y lo elegido se respeta.
+    #[test]
+    fn motor_de_fabrica_whisper_sin_cambiar_lo_guardado() {
+        assert_eq!(Db::open_memory().unwrap().load_settings().asr_engine, "whisper");
+        assert!(!Db::open_memory().unwrap().load_settings().ai_polish, "el pulido va apagado de entrada");
+        let db = Db::open_memory().unwrap();
+        db.conn.lock().execute("INSERT INTO settings (id, json) VALUES (1, ?1)", params![r#"{"sounds":false}"#]).unwrap();
+        let s = db.load_settings();
+        assert_eq!((s.asr_engine.as_str(), s.sounds), ("parakeet", false));
+        for motor in ["parakeet", "whisper"] {
+            let db = Db::open_memory().unwrap();
+            db.save_settings(&Settings { asr_engine: motor.into(), ..Settings::default() }).unwrap();
+            assert_eq!(db.load_settings().asr_engine, motor);
+        }
     }
 
     /// WAV de antes de la 2.2.x (`{id}.wav`): se usa solo si se escribió cuando se creó ese dictado;

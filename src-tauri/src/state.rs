@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter};
 
 /// Grabaciones más cortas se ignoran (toque accidental).
 const MIN_RECORDING_MS: i64 = 300;
+/// Una pulsación más corta que esto y sin voz (`vivo::sin_voz`) se descarta entera (2.3.4).
+const SHORT_PRESS_MS: i64 = 400;
 /// `DICTATION_DEBOUNCE` de Wispr: una pulsación más corta es un toque y espera un segundo toque.
 const DEBOUNCE: Duration = Duration::from_millis(500);
 /// Duración máxima de un dictado y aviso previo.
@@ -940,7 +942,9 @@ impl Controller {
             media::play_stop();
         }
         let duration_ms = samples.len() as i64 * 1000 / TARGET_RATE as i64;
-        if duration_ms < MIN_RECORDING_MS {
+        // Toque accidental, o pulsación corta sin voz (2.3.4): se descarta entera, sin historial, sin
+        // audio, sin pegar y sin aviso.
+        if toque_sin_dictado(duration_ms, &samples) {
             // Toque accidental: vuelta a reposo sin ruido (o a «Transcribiendo» si queda uno anterior).
             if self.reposo() {
                 emit_state(&self.app, "processing", None);
@@ -1538,6 +1542,13 @@ pub(crate) fn dictar_con(
         let msg = if kept.is_some() { "Se borró todo el dictado; queda en el historial" } else { "Se borró todo el dictado" };
         return Err(Failure::new(msg, None));
     }
+    if unheard_audio(&raw, samples) && crate::vivo::sin_voz(samples) {
+        // Dictado vacío (2.3.4): el motor no sacó nada y en el audio no hay voz (`vivo::sin_voz`). No sale
+        // en el historial; la fila y su audio se guardan ocultos 7 días por si el detector se equivocó.
+        let days = st.settings.read().keep_audio_days;
+        keep_silent_dictation(&st.db, days, samples, &target.display_name(), duration_ms);
+        return Err(Failure::new("No se ha oído nada", Some("empty")));
+    }
     if unheard_audio(&raw, samples) {
         // Regla 5: hubo audio (no es el micro mudo) pero el motor no sacó nada, p. ej. voz floja o
         // micro lejos. Queda en el historial con su audio, como una transcripción fallida, para
@@ -1684,6 +1695,23 @@ fn keep_failed_transcription(db: &Db, keep_audio_days: u32, samples: &[f32], app
             None
         }
     }
+}
+
+/// ¿Se descarta la grabación entera al soltar? Un toque accidental (< 300 ms) o una pulsación de menos de
+/// 0,4 s sin voz (2.3.4): ni historial, ni audio, ni pegado, ni aviso.
+fn toque_sin_dictado(duration_ms: i64, samples: &[f32]) -> bool {
+    duration_ms < MIN_RECORDING_MS || (duration_ms < SHORT_PRESS_MS && crate::vivo::sin_voz(samples))
+}
+
+/// Dictado vacío (no se oyó voz, 2.3.4): fila oculta (`db::SIN_VOZ`, no sale en el historial) con su
+/// audio, que `Db::purge_audio` borra a los `db::SIN_VOZ_DIAS`. Sin audio guardado (`keepAudioDays` = 0)
+/// no se guarda nada: no habría nada que recuperar.
+fn keep_silent_dictation(db: &Db, keep_audio_days: u32, samples: &[f32], app_name: &str, duration_ms: i64) -> Option<HistoryItem> {
+    if keep_audio_days == 0 || samples.is_empty() {
+        return None;
+    }
+    let entry = NewHistory { polished: false, text: "", raw: "", app: app_name, duration_ms, words: 0, fixes: Fixes::default(), transform: Some(crate::db::SIN_VOZ) };
+    keep_dictation(db, keep_audio_days, samples, &entry).map_err(|e| eprintln!("[state] no se pudo guardar el dictado vacío: {e}")).ok()
 }
 
 /// Guarda el WAV del dictado si `keepAudioDays > 0`. Devuelve si quedó guardado. Nunca sobrescribe
@@ -2735,6 +2763,61 @@ mod nsn_experiencia_dictar {
         let wav = std::fs::read(db::existing_audio_path(fila.id, &fila.created_at).expect("falta el WAV")).expect("WAV ilegible");
         assert_eq!(audio::decode_wav(&wav).unwrap().len(), n, "el WAV no tiene el audio entero");
         fila
+    }
+
+    /// Ruido de fondo sin voz (pico ~0,0012, por encima del micro mudo): pseudoaleatorio y fijo.
+    fn ruido(n: f32, nivel: f32) -> Vec<f32> {
+        let mut x: u32 = 12345;
+        (0..(n * R as f32) as usize)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                ((x >> 16) as f32 / 32_768.0 - 1.0) * nivel
+            })
+            .collect()
+    }
+
+    /// 2.3.4: dictado vacío (no se oyó voz). No sale en el historial ni se pega; su fila y su audio quedan
+    /// ocultos (se borran a los 7 días, `db::SIN_VOZ`). La voz que el motor no entiende, aunque sea floja,
+    /// sigue en el historial con su audio (regla 5, PRT-30).
+    #[test]
+    fn nsn_experiencia_dictado_vacio_fuera_del_historial_sin_tirar_voz_real() {
+        let st = estado(Engine::falso_para_tests(|_| Timed::default()), Settings::default());
+        let audio = ruido(3.0, 0.0012);
+        assert!(crate::vivo::sin_voz(&audio) && unheard_audio("", &audio));
+        let s = dictar(&st, &audio, None, false);
+        let f = s.r.as_ref().unwrap_err();
+        assert_eq!((f.message.as_str(), f.kind), ("No se ha oído nada", Some("empty")));
+        assert!(s.guardados.is_empty() && s.pegado.is_none());
+        assert!(st.db.list_history(None, 10, 0).unwrap().is_empty(), "el dictado vacío salió en el historial");
+        let oculto = st.db.get_history(1).unwrap().expect("ocultar no es borrar: la fila sigue");
+        assert_eq!(oculto.transform.as_deref(), Some(db::SIN_VOZ));
+        assert!(oculto.has_audio);
+
+        // Voz floja (pico 0,0015, como el rompedor 23-oct MEDIA 7) con su pausa antes de hablar: es voz.
+        let mut floja = silencio(0.3);
+        floja.extend(voz(1.2).iter().map(|v| v * 0.005));
+        assert!(!crate::vivo::sin_voz(&floja), "la voz floja se tomó por silencio");
+        let s = dictar(&st, &floja, None, false);
+        assert_eq!(s.r.as_ref().unwrap_err().message, UNHEARD_KEPT);
+        en_historial(&st, &s, floja.len());
+        // Voz floja encima de ruido de fondo, también.
+        let mut sucia = ruido(0.5, 0.0008);
+        sucia.extend(ruido(1.0, 0.0008).iter().zip(voz(1.0)).map(|(r, v)| r + v * 0.02));
+        assert!(!crate::vivo::sin_voz(&sucia));
+        assert_eq!(st.db.list_history(None, 10, 0).unwrap().len(), 1);
+    }
+
+    /// 2.3.4: una pulsación de menos de 0,4 s sin voz se descarta entera; con voz, se dicta.
+    #[test]
+    fn pulsacion_corta_sin_voz_se_descarta() {
+        assert!(toque_sin_dictado(250, &voz(0.25)), "un toque de 250 ms se descarta siempre");
+        assert!(toque_sin_dictado(350, &ruido(0.35, 0.0012)));
+        assert!(toque_sin_dictado(390, &silencio(0.39)));
+        assert!(!toque_sin_dictado(350, &voz(0.35)), "«sí» dicho rápido no se tira");
+        let mut corta = silencio(0.1);
+        corta.extend(voz(0.25));
+        assert!(!toque_sin_dictado(350, &corta));
+        assert!(!toque_sin_dictado(1000, &ruido(1.0, 0.0012)), "a partir de 0,4 s va por el dictado vacío");
     }
 
     #[test]
