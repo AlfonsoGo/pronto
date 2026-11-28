@@ -2163,7 +2163,9 @@ mod tests {
 // Trabajan sobre lo que escribe Parakeet de verdad, que ya pone muchas cifras («600123456», «15%»,
 // «gmail.com») pero deja «arroba», «barra», «y media» o «asterisco» en palabras. Cada regla pide un
 // contexto claro y deja el texto como estaba si duda («un asterisco», «la almohadilla nueva», «a las
-// cinco»). Las cifras sueltas de una palabra («veintiuna líneas») se quedan en letra, como pide la RAE.
+// cinco»). Desde la 2.3.4 los números van en cifras siempre, también los de una palabra («veintiuna
+// líneas» → «21 líneas», decisión de Txonso del 28-nov-2026), salvo «un/una/uno» de artículo, las frases
+// hechas y un perfil con «números en letra» (`numbers`, `FormatOpts`).
 // Investigación (Wispr Flow, SuperWhisper, Dragon, RAE): `specs/features/pulido-en-directo.md`.
 
 /// Dominios de primer nivel que se aceptan al juntar «punto com», «punto es»… (sin ellos, «punto» es
@@ -2280,7 +2282,16 @@ fn parse_number(toks: &[Tok], i: usize) -> Option<(u64, usize)> {
     let open = |j: usize| toks.get(j).is_some_and(|t| t.post.is_empty());
     let first = key(i)?;
     if digits_only(&first) && first.len() <= 6 {
-        return Some((first.parse().ok()?, 1));
+        let d: u64 = first.parse().ok()?;
+        // «3 mil», «2 millones»: el motor escribe a veces la cifra y deja la palabra.
+        if first.len() <= 3 && open(i) {
+            match key(i + 1).as_deref() {
+                Some("mil") => return Some((d * 1000, 2)),
+                Some("millon" | "millones") => return Some((d * 1_000_000, 2)),
+                _ => {}
+            }
+        }
+        return Some((d, 1));
     }
     // Hasta 999.
     let below_1000 = |j: usize| -> Option<(u64, usize)> {
@@ -2313,18 +2324,34 @@ fn parse_number(toks: &[Tok], i: usize) -> Option<(u64, usize)> {
         }
         (n > 0).then_some((v, n))
     };
-    let (mut v, mut n) = if first == "mil" { (1, 0) } else { below_1000(i)? };
-    if key(i + n).as_deref() == Some("mil") && (n == 0 || open(i + n - 1)) {
-        v *= 1000;
+    // Hasta 999.999: «doce mil quinientos», «mil doscientos», «doscientos».
+    let below_million = |j: usize| -> Option<(u64, usize)> {
+        let (mut v, mut n) = if key(j).as_deref() == Some("mil") { (1, 0) } else { below_1000(j)? };
+        if key(j + n).as_deref() == Some("mil") && (n == 0 || open(j + n - 1)) {
+            v *= 1000;
+            n += 1;
+            if open(j + n - 1) {
+                if let Some((r, m)) = below_1000(j + n) {
+                    v += r;
+                    n += m;
+                }
+            }
+        }
+        (n > 0).then_some((v, n))
+    };
+    let (mut v, mut n) = below_million(i)?;
+    // «un millón doscientos mil», «tres millones» (2.3.4).
+    if v < 1000 && open(i + n - 1) && matches!(key(i + n).as_deref(), Some("millon" | "millones")) {
+        v *= 1_000_000;
         n += 1;
         if open(i + n - 1) {
-            if let Some((r, m)) = below_1000(i + n) {
+            if let Some((r, m)) = below_million(i + n) {
                 v += r;
                 n += m;
             }
         }
     }
-    (n > 0).then_some((v, n))
+    Some((v, n))
 }
 
 /// Pasa la lista a texto otra vez.
@@ -2346,13 +2373,9 @@ pub struct FormatOpts {
     pub numeros_en_letra: bool,
 }
 
-/// [`format_spoken`] con opciones (2.3.4).
-pub fn format_spoken_con(text: &str, _opts: FormatOpts) -> String {
-    format_spoken(text)
-}
-
-/// Correos, webs, teléfonos, símbolos, horas, euros y % dictados → escritos (ver arriba).
-pub fn format_spoken(text: &str) -> String {
+/// [`format_spoken`] con opciones (2.3.4). Con `numeros_en_letra` solo se salta la pasada de números
+/// sueltos (`numbers`): correos, webs, teléfonos, horas, euros y % se escriben igual.
+pub fn format_spoken_con(text: &str, opts: FormatOpts) -> String {
     if text.trim().is_empty() {
         return text.to_string();
     }
@@ -2365,7 +2388,196 @@ pub fn format_spoken(text: &str) -> String {
     symbols(&mut toks);
     times(&mut toks);
     money_and_percent(&mut toks);
+    if !opts.numeros_en_letra {
+        numbers(&mut toks);
+    }
     join_toks(&toks)
+}
+
+/// Correos, webs, teléfonos, símbolos, horas, euros, % y números dictados → escritos (ver arriba).
+pub fn format_spoken(text: &str) -> String {
+    format_spoken_con(text, FormatOpts::default())
+}
+
+/// Frases hechas con números que se escriben en letra (la regla de cifras no las toca).
+const SET_PHRASES: &[&[&str]] = &[
+    &["cuatro", "gatos"],
+    &["un", "dos", "por", "tres"],
+    &["dos", "por", "tres"],
+    &["mil", "y", "una"],
+    &["mil", "y", "un"],
+    &["mil", "y", "uno"],
+    &["cien", "por", "cien"],
+    &["cago", "en", "diez"],
+    &["mil", "gracias"],
+    &["mil", "veces"],
+    &["mil", "perdones"],
+    &["mil", "disculpas"],
+    &["mil", "maravillas"],
+    &["mil", "demonios"],
+    &["un", "millon", "de", "gracias"],
+    &["siete", "vidas"],
+    &["cuatro", "ojos"],
+    &["cuatro", "patas"],
+    &["cuatro", "perras"],
+    &["tres", "cuartos"],
+    &["tres", "pies"],
+    &["dos", "dedos"],
+    &["sus", "trece"],
+    &["cinco", "sentidos"],
+    &["cero", "patatero"],
+];
+
+/// Lo que va detrás de «los dos», «las tres»… cuando son pronombre («los dos estamos de acuerdo»): el
+/// número se queda en letra.
+const PRONOUN_NEXT: &[&str] = &[
+    "estamos", "estan", "estais", "estabamos", "estaban", "somos", "son", "sois", "eramos", "eran", "fuimos", "fueron", "vamos", "van", "vais",
+    "tenemos", "tienen", "teneis", "hemos", "han", "habeis", "queremos", "quieren", "podemos", "pueden", "sabemos", "saben", "vinieron",
+    "vinimos", "juntos", "juntas", "solos", "solas", "mismos", "mismas", "primeros", "primeras", "ultimos", "ultimas", "siguientes",
+];
+
+/// Palabras inglesas que, al lado de «once», dicen que es la palabra inglesa y no el 11.
+const ENGLISH_NEAR_ONCE: &[&str] = &["it", "just", "only", "at", "more", "than", "all", "for", "this", "that", "i", "we", "you", "them", "again", "upon", "a", "the", "is", "was", "do", "did"];
+
+/// ¿Palabra de número o cifras («veintidós», «mil», «85»)?
+fn number_word(k: &str) -> bool {
+    digits_only(k)
+        || lookup(UNITS, k).is_some()
+        || lookup(TENS, k).is_some()
+        || lookup(HUNDREDS, k).is_some()
+        || matches!(k, "mil" | "millon" | "millones")
+}
+
+/// «12500» → «12.500»; de 4 cifras o menos, tal cual («1200», «2026»), como la RAE.
+fn group_thousands(v: u64) -> String {
+    let s = v.to_string();
+    if s.len() <= 4 {
+        return s;
+    }
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Si `toks[i]` está dentro de una frase hecha de `SET_PHRASES`, dónde acaba esa frase.
+fn set_phrase_end(toks: &[Tok], i: usize) -> Option<usize> {
+    for p in SET_PHRASES {
+        for k in 0..p.len() {
+            let Some(start) = i.checked_sub(k) else { continue };
+            let end = start + p.len();
+            if end > toks.len() {
+                continue;
+            }
+            // Las palabras van seguidas (sin coma ni punto en medio).
+            let fits = (start..end).all(|j| toks[j].key() == p[j - start] && (j + 1 == end || toks[j].post.is_empty()));
+            if fits {
+                return Some(end);
+            }
+        }
+    }
+    None
+}
+
+/// Números sueltos en palabras → cifras (2.3.4, Txonso: cifras siempre): «veintidós» → «22», «mil
+/// doscientos» → «1200», «doce mil quinientos» → «12.500», «un millón doscientos mil» → «1.200.000»,
+/// «tres coma cinco» → «3,5». Se quedan en letra: «un/una/uno» solos (artículo o pronombre: «una vez»,
+/// «cada uno», «a la una»), «cero» y «ciento» solos, las frases hechas (`SET_PHRASES`), las horas sin
+/// minutos («a las cinco en la plaza», como ya hacía `times`), «los dos» de pronombre, contar con comas
+/// («uno, dos, tres») y «once» entre palabras inglesas.
+fn numbers(toks: &mut Vec<Tok>) {
+    let mut i = 0;
+    while i < toks.len() {
+        let k = toks[i].key();
+        if !number_word(&k) || !toks[i].pre.chars().all(|c| "¿¡(«\"'“".contains(c)) {
+            i += 1;
+            continue;
+        }
+        if let Some(end) = set_phrase_end(toks, i) {
+            i = end;
+            continue;
+        }
+        let Some((v, mut n)) = parse_number(toks, i) else {
+            i += 1;
+            continue;
+        };
+        // Una frase hecha que empieza dentro del número («mil y una noches» ya se vio; «dos por tres»).
+        if let Some(j) = (i + 1..i + n).find(|j| set_phrase_end(toks, *j).is_some()) {
+            n = j - i;
+            if n == 0 {
+                i += 1;
+                continue;
+            }
+        }
+        let key = |j: usize| toks.get(j).map(Tok::key).unwrap_or_default();
+        let open = |j: usize| toks.get(j).is_some_and(|t| t.post.is_empty());
+        // Decimal: «tres coma cinco», «cero coma cero cinco».
+        let mut decimal: Option<(String, usize)> = None;
+        if open(i + n - 1) && key(i + n) == "coma" && open(i + n) {
+            let d = i + n + 1;
+            if key(d) == "cero" {
+                let mut digits = String::new();
+                let mut j = d;
+                while let Some(x) = toks.get(j).and_then(|t| single_digit(&t.key()).or_else(|| (t.key() == "cero").then_some(0))) {
+                    digits.push(char::from_digit(x as u32, 10).unwrap_or('0'));
+                    j += 1;
+                    if !open(j - 1) {
+                        break;
+                    }
+                }
+                decimal = Some((digits, j - d));
+            } else if let Some((dv, dn)) = parse_number(toks, d).filter(|_| number_word(&key(d)) && !digits_only(&key(d))) {
+                decimal = Some((dv.to_string(), dn));
+            }
+        }
+        let alone = n == 1 && decimal.is_none();
+        // Pegado a otro número por «y»/«o»/«a» («uno o dos días», «entre una y tres»): ahí «uno» es número.
+        // «ciento» solo nunca es un número («ciento y la madre»).
+        let numeric = |w: &str| number_word(w) && w != "ciento";
+        let next_is_number = |j: usize| open(j - 1) && matches!(key(j).as_str(), "y" | "o" | "a") && open(j) && numeric(&key(j + 1));
+        let prev_is_number = i >= 2 && open(i - 1) && open(i - 2) && matches!(key(i - 1).as_str(), "y" | "o" | "a") && numeric(&key(i - 2));
+        let linked = next_is_number(i + n) || prev_is_number;
+        if alone && digits_only(&k) {
+            i += 1;
+            continue;
+        }
+        if alone && (k == "ciento" || (matches!(k.as_str(), "un" | "una" | "uno" | "cero") && !linked)) {
+            i += 1;
+            continue;
+        }
+        // Contar: «uno, dos, tres».
+        let counting = (toks[i + n - 1].post == "," && toks.get(i + n).is_some_and(|t| number_word(&t.key())))
+            || (i > 0 && toks[i - 1].post == "," && number_word(&toks[i - 1].key()));
+        if counting && decimal.is_none() {
+            i += n;
+            continue;
+        }
+        // Hora sin minutos o pronombre: «a las cinco en la plaza», «es la una», «los dos estamos».
+        if i > 0 && matches!(toks[i - 1].key().as_str(), "la" | "las" | "los") && toks[i - 1].post.is_empty() && decimal.is_none() {
+            let next = key(i + n);
+            let ends = !open(i + n - 1) || i + n >= toks.len();
+            if ends || FUNCTION_WORDS.contains(&next.as_str()) || PRONOUN_NEXT.contains(&next.as_str()) || next == "menos" {
+                i += n;
+                continue;
+            }
+        }
+        if k == "once" && n == 1 {
+            let near = |j: Option<usize>| j.and_then(|j| toks.get(j)).is_some_and(|t| ENGLISH_NEAR_ONCE.contains(&t.key().as_str()));
+            if near(i.checked_sub(1)) || near(Some(i + 1)) {
+                i += 1;
+                continue;
+            }
+        }
+        match decimal {
+            Some((d, dn)) => splice(toks, i, i + n + 1 + dn, format!("{v},{d}")),
+            None => splice(toks, i, i + n, group_thousands(v)),
+        }
+        i += 1;
+    }
 }
 
 /// «seis uno ocho cero» (4 o más cifras dichas una a una; con comas en medio, 7 o más) → «6180». Con
@@ -2505,6 +2717,41 @@ fn emails(toks: &mut Vec<Tok>) {
             toks[i].post.clear();
             toks[i - 1].post.clear();
         }
+    }
+    // Un número dicho justo antes de la arroba va pegado al nombre (2.3.4): «pedro ochenta y cinco
+    // arroba gmail punto com» → «pedro85@gmail.com», «carlos dos mil arroba…» → «carlos2000@…».
+    let mut i = 2;
+    while i < toks.len() {
+        let k = toks[i].key();
+        if !(k.starts_with("arroba") || k.starts_with("aroba") || k == "@") || !toks[i].pre.is_empty() || !toks[i - 1].post.is_empty() {
+            i += 1;
+            continue;
+        }
+        let glued = (i.saturating_sub(6).max(1)..i).find_map(|s| {
+            let (mut j, mut digits) = (s, String::new());
+            while j < i {
+                match parse_number(toks, j) {
+                    Some((v, n)) if j + n <= i && toks[j..j + n].iter().all(|t| t.pre.is_empty() && (number_word(&t.key()) || t.key() == "y")) && toks[j + n - 1].post.is_empty() => {
+                        digits.push_str(&v.to_string());
+                        j += n;
+                    }
+                    _ => break,
+                }
+            }
+            (j == i).then_some((s, digits))
+        });
+        if let Some((s, digits)) = glued {
+            let name = &toks[s - 1];
+            let nk = name.key();
+            if name.post.is_empty() && addr_piece(name) && !number_word(&nk) && !FUNCTION_WORDS.contains(&nk.as_str()) && !DETERMINERS.contains(&nk.as_str()) {
+                let core = format!("{}{digits}", name.core);
+                let pre = name.pre.clone();
+                toks.splice(s - 1..i, [Tok { pre, core, post: String::new() }]);
+                i = s;
+                continue;
+            }
+        }
+        i += 1;
     }
     let mut i = 0;
     while i < toks.len() {
@@ -2945,6 +3192,9 @@ mod tests_formatos {
             ("Tenemos un descuento del quince por ciento", "Tenemos un descuento del 15%"),
             ("Ha subido un tres coma cinco por ciento.", "Ha subido un 3,5%."),
             ("El presupuesto es de mil doscientos cincuenta por ciento", "El presupuesto es de 1250%"),
+            // 2.3.4: cifras siempre, también las de una sola palabra (Txonso, 28-nov-2026). Antes eran trampas.
+            ("Wow, Matt Pocock, veintiuna líneas with Matt skills.", "Wow, Matt Pocock, 21 líneas with Matt skills."),
+            ("Cuesta mil euros.", "Cuesta 1000 euros."),
         ] {
             assert_eq!(f(oido), bien, "entrada: {oido}");
         }
@@ -2959,7 +3209,6 @@ mod tests_formatos {
             "Compré una almohadilla nueva para el sofá.",
             "Pon el asterisco donde quieras.",
             "Quedamos a las cinco en la plaza.",
-            "Wow, Matt Pocock, veintiuna líneas with Matt skills.",
             "Uno, dos, tres, probando.",
             "Tengo 3 hijos y 2 perros.",
             "En este punto es donde fallamos.",
@@ -2972,7 +3221,6 @@ mod tests_formatos {
             "Envíalo con arroba al final, no sé.",
             "Su DNI es 12345678.",
             "Pásate a las dos o a las tres.",
-            "Cuesta mil euros.",
             "Te lo digo por ciento y una vez.",
             "Llego a las cinco y diez minutos después empezamos.",
             "Las 3 y 4 son iguales.",
@@ -3009,10 +3257,63 @@ Gihad => GitHub
         }
     }
 
+    /// 2.3.4: números en cifras, con sus excepciones, y «números en letra» de un perfil.
+    #[test]
+    fn numeros_en_cifras_salvo_articulos_y_frases_hechas() {
+        use super::{format_spoken_con, FormatOpts};
+        for (oido, bien) in [
+            ("Somos veintidós.", "Somos 22."),
+            ("Vendimos doce mil quinientas.", "Vendimos 12.500."),
+            ("Cuesta un millón doscientos mil euros", "Cuesta 1.200.000 euros"),
+            ("Son 3 mil personas", "Son 3000 personas"),
+            ("Dame uno o dos días", "Dame 1 o 2 días"),
+            ("Entre una y tres horas", "Entre 1 y 3 horas"),
+            ("Mide cero coma cero cinco", "Mide 0,05"),
+            ("¿Vienen veinte?", "¿Vienen 20?"),
+            ("Las tres casas son nuevas", "Las 3 casas son nuevas"),
+            ("Tengo once años", "Tengo 11 años"),
+        ] {
+            assert_eq!(f(oido), bien, "entrada: {oido}");
+        }
+        for t in ["I did it once again.", "Just once, ok.", "Lo vi una vez.", "Llega a las tres de la tarde.", "Las dos estaban cerradas.", "Hay ciento y la madre.", "Partimos de cero."] {
+            assert_eq!(f(t), t);
+        }
+        let letra = FormatOpts { numeros_en_letra: true };
+        assert_eq!(format_spoken_con("somos veintidós y cuesta el quince por ciento", letra), "somos veintidós y cuesta el 15%");
+        assert_eq!(format_spoken_con("ana punto garcía arroba gmail punto com", letra), "ana.garcia@gmail.com");
+        assert_eq!(format_spoken_con("somos veintidós", FormatOpts::default()), f("somos veintidós"));
+    }
+
     #[test]
     fn respeta_signos_de_alrededor() {
         assert_eq!(f("¿Me escribes a ana arroba gmail punto com?"), "¿Me escribes a ana@gmail.com?");
         assert_eq!(f("(llama al 600 123 456)"), "(llama al 600 123 456)");
         assert_eq!(f(""), "");
+    }
+}
+
+/// Banco de números y correos (2.3.4, `tests/banco-numeros/frases.json`): pasa cada frase por
+/// [`format_spoken`] y saca una línea por caso (`NUMERO\tid\ttipo\tok|mal\tsalida`). Lo puntúa
+/// `tests/banco-numeros.test.mjs`.
+#[cfg(test)]
+mod banco_numeros {
+    #[test]
+    fn banco_numeros() {
+        let ruta = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("tests").join("banco-numeros").join("frases.json");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&ruta).expect("leer frases.json")).expect("JSON");
+        let frases = json["frases"].as_array().expect("frases");
+        assert!(frases.len() >= 70, "faltan frases en el banco");
+        for f in frases {
+            let (id, tipo, entrada, esperado) = (f["id"].as_str().unwrap(), f["tipo"].as_str().unwrap(), f["entrada"].as_str().unwrap(), f["esperado"].as_str().unwrap());
+            let salida = super::format_spoken(entrada);
+            // Regla 7: las cifras que escriben estas reglas cuentan como dichas. El pulido recibe `salida` y
+            // la compara consigo misma; además, lo escrito tiene que estar respaldado por lo dicho en letra.
+            let fuentes = if tipo == "numero" { vec![salida.as_str(), entrada] } else { vec![salida.as_str()] };
+            for fuente in fuentes.into_iter().filter(|_| salida != entrada) {
+                let s = crate::anclaje::Source::new(fuente);
+                assert_eq!(crate::anclaje::unanchored(&salida, &s), None, "{id}: «{salida}» no queda anclado en «{fuente}»");
+            }
+            println!("NUMERO\t{id}\t{tipo}\t{}\t{salida}", if salida == esperado { "ok" } else { "mal" });
+        }
     }
 }
