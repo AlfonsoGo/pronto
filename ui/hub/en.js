@@ -620,7 +620,7 @@ export default {
   'Seleccionas un texto en cualquier programa y Pronto lo cambia (más corto, más claro…), por voz o con una orden guardada. Necesita la IA local.': 'Select a text in any program and Pronto changes it (shorter, clearer…), by voice or with a saved command. It needs the local AI.',
   'Abrir Órdenes': 'Open Commands',
   'Tu voz, tus transcripciones y tus palabras viven solo en este equipo y nunca salen de él.': 'Your voice, your transcripts and your words live only on this computer and never leave it.',
-  'Manda cuántas palabras y dictados haces, qué funciones usas, la versión y el país. Nunca texto ni audio.': 'Sends how many words and dictations you make, which features you use, the version and the country. Never text or audio.',
+  'Manda cuántas palabras y dictados haces, qué funciones y qué motor usas, tu programa principal, la versión y el país. Nunca texto ni audio.': 'Sends how many words and dictations you make, which features and engine you use, your main program, the version and the country. Never text or audio.',
   'Orden guardada': 'Saved command', 'Aplica tu primera orden guardada al texto que tengas seleccionado (necesita la IA local).': 'Applies your first saved command to the selected text (needs the local AI).',
   'Mayúsculas y la puntuación justa': 'Capitals and just enough punctuation', 'Sin mayúsculas ni puntos, como en un chat': 'No capitals or full stops, like in a chat',
   'WhatsApp y chats': 'WhatsApp and chats', 'Editar perfil': 'Edit profile', 'Nuevo perfil': 'New profile',

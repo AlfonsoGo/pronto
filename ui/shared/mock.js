@@ -826,7 +826,6 @@ const commands = {
   },
   set_usage_stats: ({ enabled }) => { settings = { ...settings, usageStats: enabled }; emit('settings://changed', settings); },
   open_error_log: () => {},
-  usage_id: () => (settings.usageStats !== false ? 'b7f3c9d2-4e1a-4c8b-9f60-2d1e7a5c3b10' : null),
   // Mac (?mac simula el Mac; ?mac=ok, con todos los permisos dados). En Windows no hay permisos.
   platform_info: () => {
     const q = new URLSearchParams(location.search);

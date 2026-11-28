@@ -156,7 +156,11 @@ test('Configuración: contexto de pantalla y estadísticas (encendidas de entrad
   await page.getByRole('tab', { name: 'Privacidad y datos' }).click();
   const st = page.getByRole('switch', { name: 'Enviar estadísticas de uso' });
   assert.equal(await st.getAttribute('aria-checked'), 'true', '`null` cuenta como encendido');
-  assert.match(await page.locator('[role=dialog]').innerText(), /Manda cuántas palabras y dictados haces, qué funciones usas, la versión y el país\. Nunca texto ni audio\./);
+  assert.equal(await page.locator('#uso-id').count(), 0, 'ya no hay código fijo que enseñar');
+  await st.click();
+  await page.waitForFunction(() => document.querySelector('[role=dialog] [data-switch=usageStats]')?.getAttribute('aria-checked') === 'false');
+  assert.equal(await page.getByRole('dialog').filter({ hasText: '¿Dejar de enviar' }).count(), 0, 'apagar no pide confirmar');
+  assert.match(await page.locator('[role=dialog]').innerText(), /Manda cuántas palabras y dictados haces, qué funciones y qué motor usas, tu programa principal, la versión y el país\. Nunca texto ni audio\./);
   await page.getByRole('tab', { name: 'Reconocimiento de voz' }).click();
   await page.waitForTimeout(300);
   const motor = await page.locator('[role=dialog]').innerText();

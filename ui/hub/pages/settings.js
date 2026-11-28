@@ -296,8 +296,7 @@ const VIEWS = {
       ].join('')) +
       group(t('Estadísticas de uso'), [
         // Encendidas de entrada (ADR 0002): `null` (aún sin tocar) cuenta como encendido.
-        row(t('Estadísticas de uso'), t('Manda cuántas palabras y dictados haces, qué funciones usas, la versión y el país. Nunca texto ni audio.'), switchHtml('usageStats', s.usageStats !== false, t('Enviar estadísticas de uso'))),
-        ...(s.usageStats !== false ? [row(t('Tu código de estadísticas'), t('Si quieres que borremos tus cifras, escribe a info@beltranlabs.es con este código.'), '<code id="uso-id"></code>')] : []),
+        row(t('Estadísticas de uso'), t('Manda cuántas palabras y dictados haces, qué funciones y qué motor usas, tu programa principal, la versión y el país. Nunca texto ni audio.'), switchHtml('usageStats', s.usageStats !== false, t('Enviar estadísticas de uso'))),
       ].join('')) +
       group(t('Registro de errores'), [
         row(t('Registro de errores'), t('Si algo falla, Pronto lo apunta en un fichero de este equipo: fecha, versión y qué falló, sin tus dictados ni tus textos. No se envía a ningún sitio.'),
@@ -332,17 +331,8 @@ export function openSettings(tab = 'general', opts = {}) {
   ctl.modal.setAttribute('aria-labelledby', 'set-title');
   let active = tab, offAi = null, offCleanup = null, offPerm = null;
 
-  // Al retirar el permiso se borra el código: se enseña antes, porque sin él no se puede pedir que borremos lo ya enviado.
+  // 2.3.4 (ADR 0002): sin código fijo (uno al azar nuevo cada día), así que apagar no pide confirmar nada.
   async function changeUsage(enabled) {
-    if (!enabled) {
-      const id = await invoke('usage_id').catch(() => null);
-      const ok = await confirmDialog({
-        title: t('¿Dejar de enviar estadísticas?'),
-        body: esc(t('Se borrará tu código de este equipo. Lo ya enviado se conserva 24 meses. Si quieres que lo borremos antes, apunta este código y escribe a info@beltranlabs.es: {id}', { id: id || '' })),
-        confirmText: t('Sí, dejar de enviar'), danger: false,
-      });
-      if (!ok) return;
-    }
     try { await setUsageStats(enabled); } catch (_) { /* ya avisado */ }
     renderTab();
   }
@@ -375,7 +365,6 @@ export function openSettings(tab = 'general', opts = {}) {
     }
     if (active === 'experimental') ollamaCheck(false);
     if (active === 'system') loadMonitors(body);
-    if (active === 'data' && state.settings.usageStats !== false) invoke('usage_id').then((id) => { const c = $('#uso-id', body); if (c) c.textContent = id || ''; }).catch(() => {});
     if (active === 'engine') loadAsr(body);
     if (offAi) offAi();
     offAi = aiMount(body, (kind) => { if (kind === 'ready') { ollamaCheck(false); if (offCleanup) offCleanup.recheck(); } });
