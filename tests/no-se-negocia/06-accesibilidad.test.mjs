@@ -28,10 +28,12 @@ const ESTADOS = [
   ['editar palabra con muestras de voz', 'hub.html?page=dictionary', async (p) => { await p.click('#page [data-act=edit]'); await p.waitForSelector('#w-word'); }],
   ['editor de fragmento', 'hub.html?page=snippets', async (p) => { await p.click('#page .ph [data-act=add]'); await p.waitForSelector('#s-exp'); }],
   ['¿descartar los cambios? (confirmación)', 'hub.html?page=snippets', async (p) => { await p.click('#page .ph [data-act=add]'); await p.waitForSelector('#s-exp'); await p.fill('#s-exp', 'x'); await p.keyboard.press('Escape'); await p.waitForSelector('[data-ok]'); }],
-  ['confirmar borrado de nota', 'hub.html?page=notes', async (p) => { await p.click('#page .nt-card [data-act=del]'); await p.waitForSelector('[data-ok]'); }],
-  ['editor de nota', 'hub.html?page=notes', async (p) => { await p.click('#page [data-act=new]'); await p.waitForSelector('#nt-text'); }],
-  ['editor de Transform', 'hub.html?page=transforms', async (p) => { await p.click('#page [data-open=new]'); await p.waitForSelector('#t-prompt'); }],
-  ['detalle de reunión', 'hub.html?page=meetings', async (p) => { await p.click('#page .mrow'); await p.waitForSelector('#md-title'); }],
+  ['Mis palabras, pestaña Atajos con las flechas', 'hub.html?page=dictionary', async (p) => { await p.focus('#mp-tab-words'); await p.keyboard.press('ArrowRight'); await p.waitForSelector('#mp-tab-snippets[aria-selected=true]'); }],
+  ['editor de orden guardada', 'hub.html?page=transforms', async (p) => { await p.click('#page [data-open=new]'); await p.waitForSelector('#t-prompt'); }],
+  ['Cómo escribe con perfiles y sin IA', 'hub.html?page=style&perfiles=1', async (p) => { await p.waitForSelector('#page .pf-row'); }],
+  ['Cómo escribe con un solo estilo', 'hub.html?page=style&porapp=off', async (p) => { await p.waitForSelector('#page [data-tone]'); }],
+  ['editor de perfil', 'hub.html?page=style', async (p) => { await p.click('#page [data-act=pf-new]'); await p.waitForSelector('#pf-text'); await p.fill('#pf-text', 'x'.repeat(290)); }],
+  ['borrar perfil (confirmación)', 'hub.html?page=style&perfiles=1', async (p) => { await p.click('#page [data-act=pf-del]'); await p.waitForSelector('[data-ok]'); }],
   ['menú ⋯ del historial', 'hub.html', async (p) => { await p.hover('#page .hrow'); await p.click('#page .hrow [data-act=more]'); await p.waitForSelector('.menu'); }],
   ['confirmar borrado de dictado', 'hub.html', async (p) => { await p.hover('#page .hrow'); await p.click('#page .hrow [data-act=more]'); await p.waitForSelector('.menu'); await p.keyboard.press('ArrowDown'); await p.keyboard.press('Enter'); await p.waitForSelector('[data-ok]'); }],
   ['atajos', 'hub.html?settings=general', async (p) => { await p.click('[data-act=shortcuts]'); await espera(400); }],
@@ -89,11 +91,12 @@ test('06 accesibilidad: 0 violaciones graves o críticas (axe) en diálogos, con
 });
 
 // Páginas que no están en el menú lateral y dónde está su entrada: [ruta del hub, selector del botón que la abre].
+// «snippets» es la pestaña «Atajos» de Mis palabras (2.3.4): se llega con el menú a Mis palabras.
 const FUERA_DEL_MENU = {
   insights: ['hub.html?page=home', '[data-act=open-insights]'],
-  transforms: ['hub.html?settings=experimental', '[data-act=open-transforms]'],
 };
-const ESPERADO = { insights: /Estadísticas/, transforms: /Reescribir/ };
+const ESPERADO = { insights: /Estadísticas/ };
+const NO_ES_PAGINA_DEL_MENU = ['snippets'];
 
 test('06 accesibilidad: todo el hub se recorre con el teclado y con foco visible', { skip: saltar, timeout: 300_000 }, async () => {
   const hub = await abrirHub();
@@ -134,11 +137,11 @@ test('06 accesibilidad: todo el hub se recorre con el teclado y con foco visible
         if (!r.visible) fallos.push(`${p}: sin foco visible en ${r.nombre}`);
         if (r.nav) alcanzados.add(r.nav);
       }
-      const faltan = PAGINAS.filter((x) => !FUERA_DEL_MENU[x] && !alcanzados.has(x));
+      const faltan = PAGINAS.filter((x) => !FUERA_DEL_MENU[x] && !NO_ES_PAGINA_DEL_MENU.includes(x) && !alcanzados.has(x));
       if (faltan.length) fallos.push(`${p}: con Tab no se llega a ${faltan.join(', ')}`);
     }
-    // Estadísticas y Transforms salieron del menú (panel claro, 24-oct-2026): se siguen alcanzando con Tab desde su sitio
-    // nuevo, con foco visible, y Enter las abre.
+    // Estadísticas salió del menú (panel claro, 24-oct-2026): se sigue alcanzando con Tab desde Dictado, con foco
+    // visible, y Enter la abre.
     for (const [destino, [ruta, sel]] of Object.entries(FUERA_DEL_MENU)) {
       await cargar(page, `${hub.base}/${ruta}`);
       await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });

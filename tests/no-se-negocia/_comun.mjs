@@ -133,8 +133,9 @@ export function rutaChrome() {
 }
 
 /** Páginas del hub (ui/hub.js `PAGES`) y pestañas de Configuración (ui/hub/pages/settings.js `TABS`). */
-export const PAGINAS = ['home', 'meetings', 'insights', 'dictionary', 'snippets', 'style', 'transforms', 'notes', 'novedades'];
-export const AJUSTES = ['general', 'engine', 'system', 'meetings', 'experimental', 'data'];
+// 2.3.4: fuera Reuniones y Notas; «Atajos de texto» es una pestaña de Mis palabras (`?page=snippets` la abre).
+export const PAGINAS = ['home', 'insights', 'dictionary', 'snippets', 'style', 'transforms', 'novedades'];
+export const AJUSTES = ['general', 'engine', 'system', 'experimental', 'data'];
 
 /** Sirve ui/ en un puerto libre de 127.0.0.1 y abre Chrome headless. */
 export async function abrirHub() {

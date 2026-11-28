@@ -340,7 +340,7 @@ export default makeVocabPage({
   get banner() {
     return {
       titleHtml: t('Enseña a Pronto <em>tus</em> palabras.'),
-      body: t('Nombres, apellidos, empresas o palabras de tu trabajo que Pronto escribe mal: pon cómo se escriben y las escribirá bien siempre. Para que una frase corta escriba un texto largo, usa «Atajos de texto».'),
+      body: t('Nombres, apellidos, empresas o palabras de tu trabajo que Pronto escribe mal: pon cómo se escriben y las escribirá bien siempre. Para que una frase corta escriba un texto largo, usa la pestaña «Atajos».'),
       deco: waveDeco(),
     };
   },

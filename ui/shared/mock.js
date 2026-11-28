@@ -130,7 +130,7 @@ let settings = {
   hotkeyTransform: hk({ alt: true, shift: true, key: 'P' }),
   micName: null, language: 'auto', appLanguage: qs.get('lang') === 'en' ? 'en' : 'es',
   modelDir: 'C:\\Users\\Alfonso\\AppData\\Roaming\\Pronto\\Pronto\\models\\parakeet',
-  asrEngine: 'parakeet', whisperModel: 'medium',
+  asrEngine: qs.get('engine') === 'parakeet' ? 'parakeet' : 'whisper', whisperModel: 'medium', // 2.3.4: Whisper de fábrica
   launchAtLogin: true, showFlowBar: true, sounds: true, muteMusic: true, liveText: true,
   removeFillers: true, backtrack: true,
   styles: { personal: 'casual', work: 'casual', email: 'formal', other: 'casual' },
@@ -138,10 +138,19 @@ let settings = {
   ollamaUrl: 'http://localhost:11434', ollamaModel: 'qwen3:1.7b', keepAudioDays: 14,
   theme: qs.get('theme') === 'light' ? 'light' : 'dark', flowBarHiddenUntil: null,
   flowBarMonitor: qs.get('pinned') ? `\\\\.\\DISPLAY${qs.get('pinned')}` : null, flowBarMonitorRect: null,
-  // Estadísticas (ADR 0002): encendidas de entrada (`null`); `?uso` = aviso aún sin ver, `?uso=off` = ya apagadas.
-  autoUpdate: true, usageStats: qs.get('uso') === 'off' ? false : null, usageNoticeVersion: qs.has('uso') ? null : '2.3.4',
+  // Estadísticas (ADR 0002): encendidas de entrada (`null`); `?uso` = aviso aún sin ver, `?uso=off` o `?stats=off` = ya apagadas.
+  autoUpdate: true, usageStats: (qs.get('uso') === 'off' || qs.get('stats') === 'off') ? false : null, usageNoticeVersion: qs.has('uso') ? null : '2.3.4',
   hotkeyMeeting: hk({ win: true, alt: true, key: 'M' }), meetingAuto: qs.get('auto') === 'ask' ? 'ask' : 'auto', meetingAutoConfirmed: false, meetingKeepAudio: false,
   aiPolish: qs.get('polish') === 'on', aiPolishModel: 'qwen3:1.7b', aiPolishTimeoutMs: 6000,
+  // 2.3.4 (models.rs): Cómo escribe por app, perfiles (máx. 5 de 300 caracteres), contexto de pantalla y Orden por voz.
+  // ?perfiles=1 trae dos perfiles de ejemplo (uno elegido en Correo); ?porapp=off, un solo estilo.
+  styleByApp: qs.get('porapp') !== 'off',
+  profiles: qs.get('perfiles') ? [
+    { id: 'p1', name: 'Clientes', text: 'De usted, frases cortas y sin emojis.' },
+    { id: 'p2', name: 'Amigos', text: 'Tuteo, sin mayúsculas al principio y algún emoji.' },
+  ] : [],
+  styleProfiles: { other: null, email: qs.get('perfiles') ? 'p1' : null, personal: null },
+  screenContext: !qs.has('mac'), voiceCommand: true,
 };
 const MONITORS = [
   { device: '\\\\.\\DISPLAY1', number: 1, name: '', primary: true, width: 1920, height: 1200, current: true },
@@ -156,7 +165,7 @@ const DEFAULT_SHORTCUTS = {
 const modelMissing = qs.get('model') === 'missing' || qs.get('model') === 'error';
 let engine = qs.get('engine') === 'error' || modelMissing
   ? { ready: false, loading: false, modelDir: settings.modelDir, error: 'No se encontró encoder.int8.onnx en la carpeta del modelo.' }
-  : { ready: false, loading: true, modelDir: settings.modelDir, error: null };
+  : { ready: false, loading: true, modelDir: settings.modelDir, error: null, active: settings.asrEngine };
 if (engine.loading) setTimeout(() => { engine = { ...engine, ready: true, loading: false }; emit('engine://status', engine); }, 1600);
 
 // Descarga del modelo de voz simulada: ~12 s, con aviso de verificación al final.

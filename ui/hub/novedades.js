@@ -91,7 +91,6 @@ export const RELEASES = [
         es: { t: 'Enséñale cómo dices una palabra', d: 'En «Mis palabras», graba cómo pronuncias un nombre o una marca y Pronto lo reconoce por tu voz.', breve: 'graba cómo dices un nombre y lo escribe bien' },
         en: { t: 'Teach it how you say a word', d: 'In “My words”, record how you pronounce a name or a brand and Pronto recognises it by your voice.', breve: 'record how you say a name and it gets it right' } },
       { icon: 'disc-2', beta: true,
-        probar: { page: 'meetings', hint: { es: 'En tu próxima llamada de Teams, Zoom o Meet, Pronto te preguntará si quieres grabarla.', en: 'On your next Teams, Zoom or Meet call, Pronto will ask whether to record it.' } },
         es: { t: 'Notas de reunión: quién dijo qué', d: 'Al colgar, Pronto separa lo que dijiste tú de lo que dijeron los demás y saca resumen, tareas y decisiones, cada una con la frase exacta y el minuto. La primera vez que detecta una llamada, te pregunta antes de grabarla.', breve: 'resumen, tareas y decisiones con su frase exacta' },
         en: { t: 'Meeting notes: who said what', d: 'When you hang up, Pronto separates what you said from what the others said and writes a summary, tasks and decisions, each with the exact quote and minute. The first time it detects a call, it asks before recording it.', breve: 'summary, tasks and decisions with the exact quote' } },
       { icon: 'cpu',

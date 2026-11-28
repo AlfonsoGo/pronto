@@ -52,8 +52,8 @@ export function heroBanner({ titleHtml, body = '', cta = '', ctaAct = '', closeA
 export const waveDeco = () => `<div class="wave">${Array.from({ length: 11 }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</div>`;
 
 /** Etiqueta con el nombre del tono de estilo. */
-// «Casual» no es castellano llano (Rosario, 24-oct-2026: «¿Casual? ¿Qué es eso?»): «Cercano».
-export const toneName = (tone) => ({ formal: t('Formal'), casual: t('Cercano'), veryCasual: t('Muy cercano'), excited: t('Con exclamaciones') }[tone] || tone);
+// 2.3.4 (GLOSSARY.md «Estilo»): Cuidado, Normal y Rápido. «Con energía» (excited) ya no existe y se ve como Normal.
+export const toneName = (tone) => ({ formal: t('Cuidado'), casual: t('Normal'), veryCasual: t('Rápido') }[tone] || t('Normal'));
 
 // Con la palabra «Buscar» escrita: la lupa sola pasaba por adorno.
 export const searchBtn = (act = 'toggle-search') =>

@@ -1,5 +1,6 @@
 // Pronto 2 · Permisos de macOS: qué necesita Pronto en el Mac, para qué, y un botón que lleva al sitio
-// exacto de Ajustes. Solo sale en Mac (en Windows no hay permisos que dar). Se refresca sola cada 2 s
+// exacto de Ajustes. Solo sale en Mac (en Windows no hay permisos que dar). Desde la 2.3.4 vive dentro de
+// Configuración (pestaña «Permisos del Mac», `embedded`), no en el menú. Se refresca sola cada 2 s
 // mientras está abierta, así la persona ve el «Listo» en cuanto activa el interruptor en Ajustes.
 import { icon } from '../../shared/icons.js';
 import { invoke } from '../api.js';
@@ -39,11 +40,11 @@ const ITEMS = [
 
 let timer = 0;
 
-function itemHtml(it, p) {
+function itemHtml(it, p, h = 'h2') {
   const ok = !!p && it.ok(p);
   const btn = it.id === 'microphone' && p && p.microphone === 'ask' ? t('Permitir') : t('Abrir Ajustes');
   return `<section class="tarj perm" aria-labelledby="perm-${it.id}"><div class="in">
-    <div class="perm-h"><h2 id="perm-${it.id}">${esc(it.title())}</h2>
+    <div class="perm-h"><${h} id="perm-${it.id}">${esc(it.title())}</${h}>
       <span class="badge ${ok ? 'ok' : 'warn'}" role="status">${ok ? esc(t('Listo')) : esc(t('Falta'))}</span></div>
     <p>${esc(it.why())}</p>
     ${ok ? '' : `<p class="perm-how">${esc(it.how())}</p>
@@ -51,26 +52,27 @@ function itemHtml(it, p) {
   </div></section>`;
 }
 
-function render(root, info) {
+function render(root, info, embedded) {
   const p = info && info.permissions;
   const all = p && p.allOk;
-  root.innerHTML = `<div class="page-inner perm-page">
-    ${pageHeader(t('Permisos del Mac'), { sub: esc(all ? t('Todo listo: mantén fn y habla.') : t('macOS pide tu permiso para que Pronto pueda escucharte y escribir por ti. Todo se queda en tu Mac.')) })}
-    ${ITEMS.map((it) => itemHtml(it, p)).join('')}
+  const sub = esc(all ? t('Todo listo: mantén fn y habla.') : t('macOS pide tu permiso para que Pronto pueda escucharte y escribir por ti. Todo se queda en tu Mac.'));
+  root.innerHTML = `<div class="${embedded ? '' : 'page-inner '}perm-page">
+    ${embedded ? `<p class="perm-sub">${sub}</p>` : pageHeader(t('Permisos del Mac'), { sub })}
+    ${ITEMS.map((it) => itemHtml(it, p, embedded ? 'h3' : 'h2')).join('')}
     <p class="perm-foot">${esc(t('Pronto no envía tu voz ni tu texto a ningún sitio. Estos permisos solo dejan que funcione dentro de tu Mac.'))}</p>
   </div>`;
 }
 
 export default {
   id: 'permisos',
-  mount(root) {
+  mount(root, ctx, { embedded = false } = {}) {
     let alive = true;
     const refresh = async () => {
       try {
         const info = await invoke('platform_info');
-        if (alive) render(root, info);
+        if (alive) render(root, info, embedded);
       } catch (e) {
-        if (alive) root.innerHTML = `<div class="page-inner">${pageHeader(t('Permisos del Mac'), { sub: esc(errText(e)) })}</div>`;
+        if (alive) root.innerHTML = embedded ? `<p class="perm-sub">${esc(errText(e))}</p>` : `<div class="page-inner">${pageHeader(t('Permisos del Mac'), { sub: esc(errText(e)) })}</div>`;
       }
     };
     const onClick = async (e) => {
