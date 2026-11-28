@@ -35,9 +35,6 @@
     done: [50, 30],
     cancelled: [96, 30],
     error: [91, 30],
-    meeting: [94, 30],                      // reunión: fit-content (borde verde 2 px, ondas + ■)
-    summarizing: [158, 30],
-    notesdone: [116, 30],
   };
   const STATES = new Set(['idle', 'listening', 'handsfree', 'processing', 'polishing',
                           'polished', 'done', 'cancelled', 'error', 'preview']);
@@ -47,9 +44,7 @@
   const MAX_SCALE = 4;                      // tope para que la barra no se salga de la píldora de 30 px
   const AUTO_BACK = { done: 1100, cancelled: 1500, polished: 1900 };   // ms hasta volver a reposo
   const CARD_MS = 4000;
-  const NOTES_MS = 2600;                    // «Notas listas» en la píldora
-  const SUMMARY_MAX_MS = 90000;
-  const PREVIEW_MAX_EXTRA = 5000;           // seguro: la vista previa se cierra aunque no llegue el «cancelled» del plazo             // seguro: «Generando notas…» no se queda para siempre                     // las tarjetas se cierran solas
+  const PREVIEW_MAX_EXTRA = 5000;           // seguro: la vista previa se cierra aunque no llegue el «cancelled» del plazo
   const HOLD = DEMO && params.has('hold');   // demo: no cierra solo (para capturas)
   const HIT_REST = 12, HIT_NORMAL = 6;      // margen del rectángulo pulsable
 
@@ -65,12 +60,10 @@
     language: 'auto',
     appLanguage: params.get('lang') === 'en' ? 'en' : 'es',
   };
-  const mockMeeting = { active: false, start: 0 };
   const bridge = MOCK ? {
     invoke: async (cmd, args) => {
       console.log('[mock invoke]', cmd, args);
       if (cmd === 'get_settings') return JSON.parse(JSON.stringify(mockSettings));
-      if (cmd === 'meeting_status') return { active: mockMeeting.active, elapsedMs: mockMeeting.active ? Date.now() - mockMeeting.start : 0 };
       if (cmd === 'list_transforms') return [{ id: 1, name: 'Polish', prompt: '', builtin: true, hotkeyIndex: 1 }];
       if (cmd === 'update_status') return params.has('update') ? { state: 'available', dismissed: null, info: { version: '2.4.0' } } : null;
       if (cmd === 'pin_flowbar') {
@@ -98,7 +91,7 @@
         spinnerEl = $('spinner'), labelEl = $('label'), fillEl = $('fill'), tip = $('tip'),
         card = $('card'), cardTitle = $('card-title'), cardBody = $('card-body'),
         cardAct = $('card-act'), cardIco = $('card-ico'), liveEl = $('live'),
-        hitDbg = $('hitdbg'), btnStop = $('btn-stop'), satNotes = $('sat-notes'), satLock = $('sat-lock'), satUpdate = $('sat-update'),
+        hitDbg = $('hitdbg'), btnStop = $('btn-stop'), satLock = $('sat-lock'), satUpdate = $('sat-update'),
         pvEl = $('preview'), pvTitle = $('pv-title'), pvWarn = $('pv-warn'), pvWarnText = $('pv-warn-text'),
         pvText = $('pv-text'), pvNote = $('pv-note'), pvHint = $('pv-hint'), pvPaste = $('pv-paste'), pvDiscard = $('pv-discard'),
         vivoEl = $('vivo'), vivoFijo = $('vivo-fijo'), vivoProv = $('vivo-prov');
@@ -132,8 +125,6 @@
   let pvData = null, pvOn = false;
   // Texto en vivo (BELTR-PRT-10): último `dictation://live` del dictado en curso
   let vivo = { fixed: '', partial: '' };
-  // Notetaker
-  let meetingActive = false, meetingStart = 0, meetingLevel = 0, trans = '', transTimer = 0, clockTimer = 0;
   // Actualizador: último `UpdateStatus`
   let upd = null;
 
@@ -188,13 +179,12 @@
   }
 
   // ── Render principal ──────────────────────────────────────────────────────
-  // prioridad: dictado > aviso transitorio de notas > reunión en curso > reposo/hover
-  const key = () => (ui !== 'idle' ? (ui === 'processing' && lento ? 'transcribing' : ui) : trans ? trans : meetingActive ? 'meeting' : (hover ? 'ready' : 'rest'));
+  // prioridad: dictado > reposo/hover
+  const key = () => (ui !== 'idle' ? (ui === 'processing' && lento ? 'transcribing' : ui) : (hover ? 'ready' : 'rest'));
   const isRest = () => { const k = key(); return k === 'rest' || k === 'ready'; };
-  const LABELS = { transcribing: 'Transcribiendo…', polishing: 'Polish', polished: 'Listo', preview: 'Vista previa', cancelled: 'Cancelado', error: 'Error',
-    summarizing: 'Generando notas…', notesdone: 'Notas listas' };
+  const LABELS = { transcribing: 'Transcribiendo…', polishing: 'Polish', polished: 'Listo', preview: 'Vista previa', cancelled: 'Cancelado', error: 'Error' };
   const ARIA = {
-    rest: 'Pronto: reposo', meeting: 'Grabando la reunión', summarizing: 'Generando notas', notesdone: 'Notas listas', ready: 'Dictar', listening: 'Escuchando', handsfree: 'Dictado en manos libres',
+    rest: 'Pronto: reposo', ready: 'Dictar', listening: 'Escuchando', handsfree: 'Dictado en manos libres',
     processing: 'Transcribiendo', transcribing: 'Transcribiendo: sigue procesando', polishing: 'Puliendo el texto', polished: 'Listo', done: 'Pegado',
     preview: 'Vista previa del resultado: Enter para pegar, Esc para descartar',
     cancelled: 'Cancelado', error: 'Error',
@@ -214,10 +204,9 @@
     labelEl.textContent = (k === 'polishing' && orden ? 'Orden' : LABELS[k]) || '';
     pill.setAttribute('aria-label', (hot.dataset.upd === 'true' ? updTxt().ready(updVersion()) : (k === 'polishing' && orden ? 'Haciendo la orden por voz' : ARIA[k]) || 'Dictar') + (settings && settings.aiPolish ? ' · pulido con IA activado' : ''));
     wavesEl.classList.toggle('live', live());
-    btnStop.dataset.tip = k === 'meeting' ? 'Detener el Meet' : 'Finalizar y pegar';
+    btnStop.dataset.tip = 'Finalizar y pegar';
     btnStop.setAttribute('aria-label', btnStop.dataset.tip);
     syncLock();
-    syncClock();
     renderVivo();
     ensureLoop();
     refreshTip();
@@ -225,10 +214,10 @@
   }
 
   // ── Ondas: nivel suavizado por frame (s = .85·s + .15·objetivo) ───────────
-  const live = () => ui === 'listening' || ui === 'handsfree' || (ui === 'idle' && !trans && meetingActive);
+  const live = () => ui === 'listening' || ui === 'handsfree';
   function loop() {
     raf = 0;
-    const lv = Math.min(1, Math.max(0, key() === 'meeting' ? meetingLevel : level) * LEVEL_BOOST);
+    const lv = Math.min(1, Math.max(0, level) * LEVEL_BOOST);
     const target = Math.max(1, Math.min(MAX_SCALE, lv * GAIN));
     audioScale = 0.85 * audioScale + 0.15 * target;
     wavesEl.style.setProperty('--audio-scale', audioScale.toFixed(3));
@@ -379,25 +368,15 @@
     copy_last: ['Copiar', 'copy_last'],
     open_settings: ['Configuración', 'open_settings'],
     open_hub: ['Abrir Pronto', 'open_hub'],
-    start_meeting: ['Grabar', 'start_meeting'],
-    stop_meeting: ['Detener', 'stop_meeting'],
-    open_notetaker: ['Ver', 'open_hub', { page: 'notetaker' }],
   };
   const ICON_ERR = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>';
-  const ICON_OK = '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>';
   const ICON_INFO = '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>';
 
-  // «open_meeting:{id}» → botón «Ver» que abre esa reunión en el hub
   function resolveAction(action) {
     if (!action) return null;
     const str = String(action);
-    if (str.startsWith('open_meeting:')) {
-      const id = Number(str.slice('open_meeting:'.length));
-      return ['Ver', 'open_hub', Number.isFinite(id) ? { page: 'notetaker', id } : { page: 'notetaker' }];
-    }
     return Object.hasOwn(ACTIONS, str) ? ACTIONS[str] : null; // acción desconocida: sin botón
   }
-  const isMeetingAction = (a) => a && (a[1] === 'stop_meeting' || (a[1] === 'open_hub' && a[2] && a[2].page === 'notetaker'));
 
   function showCard({ kind, title, body, action }) {
     clearTimeout(cardHideTimer);
@@ -405,10 +384,9 @@
     cardKind = kind;
     card.hidden = false;
     const a = resolveAction(action);
-    const ok = kind !== 'error' && isMeetingAction(a);          // avisos de notas: verde discreto
-    card.className = 'card' + (kind === 'error' ? ' error' : ok ? ' ok' : '');
+    card.className = 'card' + (kind === 'error' ? ' error' : '');
     card.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-    cardIco.innerHTML = kind === 'error' ? ICON_ERR : ok ? ICON_OK : ICON_INFO;
+    cardIco.innerHTML = kind === 'error' ? ICON_ERR : ICON_INFO;
     cardTitle.textContent = title || '';
     cardBody.textContent = body || '';
     cardAction = a;
@@ -449,25 +427,11 @@
       if (key() === 'ready' && updPending()) return [txt(updTxt().ready(updVersion()))];
       if (key() === 'ready') return [txt('Dictar'), keysNode(holdKeys()), ...(settings && settings.aiPolish ? [txt('· pulido con IA')] : [])];
       if (ui === 'handsfree') return [txt('Pulsa'), keysNode(holdKeys()), txt('para finalizar y pegar')];
-      if (key() === 'meeting') return [txt('Reunión · grabando'), keysNode([fmtElapsed()])];
       return null;
     }
     return t ? [txt(t)] : null;
   }
-  function fmtElapsed() {
-    const t = Math.max(0, Math.floor((Date.now() - meetingStart) / 1000));
-    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
-    const p2 = (n) => String(n).padStart(2, '0');
-    return h ? `${h}:${p2(m)}:${p2(sec)}` : `${p2(m)}:${p2(sec)}`;
-  }
-  // reloj local: solo corre mientras hay reunión y se está mirando el tooltip
-  function syncClock() {
-    const need = meetingActive && !!tipEl;
-    if (need && !clockTimer) clockTimer = setInterval(refreshTip, 1000);
-    if (!need && clockTimer) { clearInterval(clockTimer); clockTimer = 0; }
-  }
   function refreshTip() {
-    syncClock();
     const nodes = tipEl && !cardOn ? tipNodes(tipEl) : null;
     if (!nodes) { tip.classList.remove('on'); return; }
     tip.replaceChildren(...nodes);
@@ -505,8 +469,7 @@
   pill.addEventListener('click', (e) => {
     if (e.target.closest && e.target.closest('.btn')) return;
     if (ui !== 'idle') return;
-    if (key() === 'meeting') safe('open_hub', { page: 'notetaker' });
-    else if (!trans) safe('start_dictation', { handsFree: true });
+    safe('start_dictation', { handsFree: true });
   });
   document.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -515,9 +478,8 @@
   $('btn-cancel').addEventListener('click', (e) => { e.stopPropagation(); safe('cancel_dictation'); });
   btnStop.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (key() === 'meeting') safe('stop_meeting'); else safe('stop_dictation');
+    safe('stop_dictation');
   });
-  satNotes.addEventListener('click', (e) => { e.stopPropagation(); safe('start_meeting', {}); });
   $('sat-polish').addEventListener('click', async (e) => {
     e.stopPropagation();
     try {
@@ -637,59 +599,6 @@
   }
   safe('get_settings').then(applySettings);
   safe('update_status').then(applyUpdate);
-  setTimeout(() => syncMeeting(), 0);
-
-  // ── Notetaker (meeting://…) ───────────────────────────────────────────────
-  function setTrans(t, ms) {
-    clearTimeout(transTimer);
-    trans = t;
-    if (t && ms && !HOLD) transTimer = setTimeout(() => { trans = ''; render(); }, ms);
-  }
-  async function syncMeeting() {                 // al entrar (o al recargar la barra) con una reunión ya en marcha
-    const st = await safe('meeting_status');
-    if (st && st.active) { meetingStart = Date.now() - (st.elapsedMs || 0); meetingActive = true; render(); }
-  }
-  function onMeeting(p) {
-    if (!p) return;
-    switch (p.state) {
-      case 'recording':
-        meetingActive = true; meetingStart = Date.now(); meetingLevel = 0;
-        setTrans('');
-        if (cardOn && cardAction && cardAction[1] === 'start_meeting') hideCard(true);
-        announce('Grabando la reunión');
-        render();
-        syncMeeting();                           // el backend manda el tiempo real transcurrido
-        break;
-      case 'summarizing':
-        meetingActive = false;
-        setTrans('summarizing', SUMMARY_MAX_MS);
-        announce('Generando notas');
-        render();
-        break;
-      case 'done':
-        meetingActive = false;
-        setTrans('notesdone', NOTES_MS);
-        // el backend manda además un notice «Notas listas» con open_meeting:{id}; aquí solo si no hay ya uno
-        if (!(cardOn && cardAction && cardAction[1] === 'open_hub')) {
-          showCard({ kind: 'notice', title: 'Notas listas', body: p.message || '',
-                     action: p.meetingId != null ? 'open_meeting:' + p.meetingId : 'open_notetaker' });
-        }
-        announce('Notas listas');
-        render();
-        break;
-      case 'error':
-        meetingActive = false;
-        setTrans('');
-        showCard({ kind: 'error', title: 'No se pudieron generar las notas', body: p.message || '' });
-        announce(p.message || 'Error en las notas del Meet');
-        render();
-        break;
-      default:                                    // idle
-        meetingActive = false;
-        if (trans === 'summarizing') setTrans('');
-        render();
-    }
-  }
 
   // ── Suscripciones ─────────────────────────────────────────────────────────
   const on = (name, fn) => bridge.listen(name, (e) => fn(e && e.payload)).catch((err) => console.warn('[flowbar] listen', name, err));
@@ -702,8 +611,6 @@
     showCard({ kind: 'notice', title: p.title, body: p.body, action: p.action });
   });
   on('transform://preview', onPreview);
-  on('meeting://state', onMeeting);
-  on('meeting://level', (p) => { if (p) meetingLevel = Math.max(Number(p.mic) || 0, Number(p.system) || 0); });
   on('settings://changed', applySettings);
   on('update://changed', applyUpdate);
   on('update://progress', (p) => { if (p && upd) applyUpdate(Object.assign({}, upd, { state: p.state })); });
@@ -731,7 +638,6 @@
     panel.className = 'dbg';
     panel.innerHTML = '<h4>Estado</h4><div class="g" id="d-states"></div>' +
       '<h4>Avisos y errores</h4><div class="g" id="d-notices"></div>' +
-      '<h4>Meets</h4><div class="g" id="d-meet"></div>' +
       '<h4>Voz</h4><label>Nivel <input id="d-level" type="range" min="0" max="1" step="0.01" value="0.35"><span class="val" id="d-lv">0.35</span></label>' +
       '<label><input id="d-sim" type="checkbox"> Voz simulada (30 Hz)</label>' +
       '<h4>Fondo de prueba</h4><div class="g" id="d-bg"></div>' +
@@ -773,20 +679,6 @@
     mk('d-notices', 'Error: pegar', () => send('error', { kind: 'paste', message: 'Haz clic en un cuadro de texto y pulsa Ctrl + V para pegar.' }));
     mk('d-notices', 'Error: orden', () => send('error', { kind: 'orden', message: 'Ollama no respondió; tu texto sigue igual' }));
     mk('d-states', 'orden por voz', () => send('polishing', { kind: 'orden' }));
-    const sendM = (state, extra) => {
-      if (state === 'recording') { mockMeeting.active = true; mockMeeting.start = Date.now() - (extra && extra.elapsedMs || 0); }
-      else if (state !== 'recording') mockMeeting.active = false;
-      mockEmit('meeting://state', Object.assign({ state }, extra));
-    };
-    mk('d-meet', 'Empezar (recording)', () => sendM('recording'));
-    mk('d-meet', 'Reunión 12:34', () => sendM('recording', { elapsedMs: 754000 }));
-    mk('d-meet', 'summarizing', () => sendM('summarizing'));
-    mk('d-meet', 'done', () => sendM('done', { message: 'Reunión de equipo · 3 tareas' }));
-    mk('d-meet', 'error', () => sendM('error', { message: 'Ollama no responde en localhost:11434.' }));
-    mk('d-meet', 'idle', () => sendM('idle'));
-    mk('d-meet', 'Aviso: Tomando notas', () => { sendM('recording'); mockEmit('dictation://notice', { title: 'Reunión: grabando Zoom', body: 'Se para solo al colgar.', action: 'stop_meeting' }); });
-    mk('d-meet', 'Aviso: Notas listas', () => { sendM('done'); mockEmit('dictation://notice', { title: 'Notas listas', body: 'Reunión de equipo · lunes', action: 'open_meeting:42' }); });
-    mk('d-meet', 'Aviso: ¿Tomar notas?', () => mockEmit('dictation://notice', { title: '¿Grabar esta reunión?', body: 'Zoom', action: 'start_meeting' }));
     ['claro', 'oscuro', 'color', 'mixto'].forEach((b) => mk('d-bg', b, () => { document.body.dataset.bg = b; }));
 
     const lvl = $('d-level');
@@ -800,16 +692,14 @@
         const env = 0.5 + 0.5 * Math.sin(simT * 2.1);           // «frases» con pausas
         const v = Math.max(0, env * (0.1 + 0.16 * Math.abs(Math.sin(simT * 9.3))) + (Math.random() - 0.5) * 0.04);
         setLv(v.toFixed(3));
-        mockEmit('meeting://level', { mic: Number(v), system: Math.max(0, Number(v) * 0.6) });
       }, 33);
     });
     $('d-show').addEventListener('change', (e) => { mockSettings.showFlowBar = e.target.checked; mockEmit('settings://changed', JSON.parse(JSON.stringify(mockSettings))); });
     $('d-frame').addEventListener('change', (e) => { stage.classList.toggle('frame', e.target.checked); scheduleHitbox(); lastHit = ''; scheduleHitbox(); });
 
     // arranque por URL: ?demo&state=handsfree&level=.4&bg=oscuro&notice=1&hover=1
-    const st0 = params.get('state'), ms0 = params.get('mstate');
-    if (ms0) setTimeout(() => sendM(ms0, params.get('elapsed') ? { elapsedMs: Number(params.get('elapsed')) } : (ms0 === 'done' ? { message: 'Reunión de equipo · 3 tareas' } : undefined)), 60);
-    if (params.get('level')) { setLv(params.get('level')); mockEmit('meeting://level', { mic: Number(params.get('level')), system: 0 }); }
+    const st0 = params.get('state');
+    if (params.get('level')) setLv(params.get('level'));
     if (params.get('sim')) { $('d-sim').checked = true; $('d-sim').dispatchEvent(new Event('change')); }
     if (params.has('vivo')) setTimeout(sendVivo, 80);
     else if (st0 === 'preview') setTimeout(() => sendPv(params.get('warn') ? { warning: 'Ojo: la IA añadió importes que no estaban en el texto seleccionado.' } : {}), 80);

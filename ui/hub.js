@@ -324,7 +324,7 @@ async function boot() {
   if (!IS_MOCK || qs.has('novedades')) {
     // Quien solo usaba reuniones (las guardadas siguen en la base, regla 2) también viene de una versión anterior (rompedor 25-oct, BAJA 3): `get_stats` no las cuenta.
     const veteranOf = async () => (state.stats?.dictations || 0) > 0
-      || (await invoke('list_meetings', { query: null, limit: 1, offset: 0 }).then((l) => (l || []).length > 0).catch(() => false));
+      || (await invoke('has_saved_meetings').then((v) => v === true).catch(() => false));
     setTimeout(async () => maybeShowWhatsNew(ctx, { veteran: await veteranOf(), force: IS_MOCK, blocked: hasModal() || !!qs.get('settings') || !['home', null].includes(qs.get('page')) }), 150);
   }
   document.addEventListener('pronto:novedades-vistas', updateNovedadesNav);

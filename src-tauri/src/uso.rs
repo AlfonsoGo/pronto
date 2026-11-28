@@ -480,8 +480,9 @@ mod tests {
         start(&db, day("2026-10-31"));
         dictate_with(&db, SECRET, 120, 90_000, "secreto-app.exe", Fixes { dictionary: 2, snippets: 0, fillers: 1 }, None);
         dictate_with(&db, SECRET, 5, 1000, "secreto-app.exe", Fixes::default(), Some("secreto-transform"));
-        let m = db.create_meeting(SECRET, Some("secreto-reunion")).unwrap();
-        db.finish_meeting(m.id, 600_000).unwrap();
+        // Una reunión guardada de antes de la 2.3.4 (ADR 0001): sigue en la base y no sale nada de ella.
+        let m = crate::db::test_meeting(&db, SECRET, SECRET);
+        db.conn.lock().execute("UPDATE meetings SET app = 'secreto-reunion', duration_ms = 600000 WHERE id = ?1", [m]).unwrap();
         set_day(&db, day("2026-11-01"));
         let mut s = seen(None);
         s.profiles = vec![Profile { id: "p1".into(), name: SECRET.into(), text: SECRET.into() }];

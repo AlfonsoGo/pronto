@@ -128,9 +128,6 @@ pub fn record(app: &AppHandle, st: &Arc<AppState>, word: &str, replacement: Opti
     if st.active.load(Ordering::SeqCst) {
         return Err("Hay un dictado en curso. Termínalo antes de grabar la pronunciación".into());
     }
-    if st.meeting.is_active() {
-        return Err("Se está grabando una reunión. Párala antes de grabar la pronunciación".into());
-    }
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("Ya se está grabando una pronunciación".into());
     }

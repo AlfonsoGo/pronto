@@ -1046,16 +1046,9 @@ fn install_blocked(exe: &Path, debug: bool, allow_dev: bool) -> bool {
     debug || (is_dev_exe(exe) && !allow_dev)
 }
 
-/// Por qué no se puede cerrar Pronto ahora para instalar (reunión grabándose o dictado en curso).
+/// Por qué no se puede cerrar Pronto ahora para instalar (dictado en curso).
 #[cfg(windows)]
 fn busy_reason(st: &AppState) -> Option<&'static str> {
-    if st.meeting.is_active() {
-        return Some("Hay una reunión grabándose. Termínala y actualiza después.");
-    }
-    // Cerrar Pronto con la fase 2 en marcha deja esas notas `failed` (rompedor 22-oct-c).
-    if st.meeting.any_processing() {
-        return Some("Se están preparando las notas de una reunión. Espera a que terminen y actualiza después.");
-    }
     if st.active.load(AtomicOrdering::SeqCst) {
         return Some("Estás dictando ahora mismo. Espera a que termine y vuelve a intentarlo.");
     }

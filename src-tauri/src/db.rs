@@ -2325,6 +2325,16 @@ impl Db {
 
     // ------------------------------------------------------------ notas
 
+    /// ¿Quedan reuniones guardadas de antes de la 2.3.4? Las reuniones salen de Pronto (ADR 0001),
+    /// pero sus filas siguen en la base (regla 2) y nunca se borran.
+    pub fn has_saved_meetings(&self) -> Result<bool> {
+        let conn = self.conn.lock();
+        if !table_exists(&conn, "meetings")? {
+            return Ok(false);
+        }
+        Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM meetings)", [], |r| r.get(0))?)
+    }
+
     pub fn list_notes(&self) -> Result<Vec<Note>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT id, text, created_at, updated_at FROM notes ORDER BY updated_at DESC, id DESC")?;
@@ -2856,12 +2866,14 @@ mod tests {
         let db = Db::from_conn(conn);
         assert_eq!(db.list_history(None, 10, 0).unwrap()[0].text, "adiós");
         assert_eq!(db.list_transforms().unwrap()[0].name, "Mío");
-        // Las tablas nuevas existen y funcionan, incluida la búsqueda de texto.
-        let m = db.create_meeting("Prueba", None).unwrap();
-        db.add_segment(&Segment { meeting_id: m.id, speaker: "me".into(), start_ms: 0, end_ms: 1500, text: "hablamos del presupuesto".into(), ..Default::default() }).unwrap();
-        assert_eq!(db.list_meetings(Some("presupuesto"), 10, 0).unwrap().len(), 1);
-        assert!(db.list_meetings(Some("jirafa"), 10, 0).unwrap().is_empty());
-        assert!(!db.get_meeting(m.id).unwrap().unwrap().auto);
+        // Las tablas de reuniones existen y funcionan, incluida la búsqueda de texto (las reuniones
+        // salen en la 2.3.4, ADR 0001, pero su esquema se queda: regla 2).
+        let m = test_meeting(&db, "Prueba", "hablamos del presupuesto");
+        assert_eq!(test_meeting_hits(&db, "presupuesto"), 1);
+        assert_eq!(test_meeting_hits(&db, "jirafa"), 0);
+        let auto: i64 = db.conn.lock().query_row("SELECT auto FROM meetings WHERE id = ?1", params![m], |r| r.get(0)).unwrap();
+        assert_eq!(auto, 0);
+        assert!(db.has_saved_meetings().unwrap());
         // Idempotente.
         migrate(&mut db.conn.lock()).unwrap();
     }
@@ -3012,14 +3024,45 @@ mod tests {
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, 10);
         let db = Db::from_conn(conn);
-        let d = db.get_meeting_detail(1).unwrap().unwrap();
-        assert_eq!((d.summary.as_deref(), d.segments.len()), (Some("Se habló."), 1));
-        let s = &d.segments[0];
-        assert_eq!((s.raw_text.as_ref(), s.kind.as_ref(), s.overlap, s.reply_to), (None, None, false, None));
-        assert!(d.questions.is_empty() && d.said_by_me.is_empty() && d.said_by_them.is_empty());
-        assert!(!db.polish_done(1).unwrap());
+        let conn = db.conn.lock();
+        let (summary, n): (String, i64) = conn
+            .query_row("SELECT summary, (SELECT COUNT(*) FROM meeting_segments WHERE meeting_id = 1) FROM meetings WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((summary.as_str(), n), ("Se habló.", 1));
+        let seg: (Option<String>, Option<String>, i64, Option<i64>) = conn
+            .query_row("SELECT raw_text, kind, overlap, reply_to FROM meeting_segments WHERE meeting_id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        assert_eq!(seg, (None, None, 0, None));
+        let extra: (String, String, String, i64) = conn
+            .query_row("SELECT questions, said_me, said_them, polish_done FROM meetings WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        assert_eq!(extra, ("[]".into(), "[]".into(), "[]".into(), 0));
+        drop(conn);
         migrate(&mut db.conn.lock()).unwrap(); // idempotente
     }
+}
+
+/// Reunión guardada como la dejaba la 2.3.3 (fila, un trozo y su entrada FTS, en una tanda), para
+/// probar que la base las conserva aunque Pronto ya no las grabe (ADR 0001, regla 2).
+#[cfg(test)]
+pub(crate) fn test_meeting(db: &Db, title: &str, text: &str) -> i64 {
+    let mut conn = db.conn.lock();
+    let tx = conn.transaction().unwrap();
+    tx.execute("INSERT INTO meetings (title, started_at, app, summary_status) VALUES (?1, '2026-10-01T10:00:00+02:00', 'Teams', 'none')", params![title]).unwrap();
+    let id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO meeting_segments (meeting_id, speaker, start_ms, end_ms, text) VALUES (?1, 'me', 0, 900, ?2)", params![id, text]).unwrap();
+    tx.execute("INSERT INTO meeting_fts (content, meeting_id, kind) VALUES (?1, ?2, 'seg')", params![text, id]).unwrap();
+    tx.commit().unwrap();
+    id
+}
+
+/// Reuniones que encuentra la búsqueda de texto (FTS5) con una palabra.
+#[cfg(test)]
+pub(crate) fn test_meeting_hits(db: &Db, word: &str) -> i64 {
+    db.conn
+        .lock()
+        .query_row("SELECT COUNT(DISTINCT meeting_id) FROM meeting_fts WHERE meeting_fts MATCH ?1", params![word], |r| r.get(0))
+        .unwrap()
 }
 
 /// Compatibilidad con una base real de antes (sin `base_id`) y su `-wal` sin volcar, sobre una COPIA:
@@ -3227,24 +3270,30 @@ mod nsn_integridad {
         let db = Db::open_at(&path).unwrap();
         assert_eq!(version(&db.conn.lock()), 10);
         assert_same(&rows(&db.conn.lock()), &before, "la migración v10 perdió o cambió filas");
-        // Las notas viejas se ven como antes: sin cita.
-        let d = db.get_meeting_detail(2).unwrap().unwrap();
-        assert_eq!(d.action_items.len(), 4);
-        assert!(d.action_items.iter().all(|a| a.cita.is_none()) && d.decision_citas.is_empty());
-        assert_eq!((d.action_items[1].done, d.decisions.len()), (true, 2));
-        // Las nuevas guardan su cita y la devuelven.
-        let cita = crate::summary::Cita { text: "Ana revisa el contrato el lunes.".into(), speaker: "them".into(), at_ms: 0, turn: 0 };
-        let s = crate::summary::ParsedSummary {
-            summary: "Contrato.".into(),
-            action_items: vec![crate::summary::ParsedAction { text: "Revisar el contrato".into(), owner: Some("Ana".into()), due: Some("el lunes".into()) }],
-            action_citas: vec![Some(cita.clone())],
-            decisions: vec!["Ana revisa el contrato".into()],
-            decision_citas: vec![Some(cita.clone())],
-            ..Default::default()
-        };
-        db.save_summary(3, &s).unwrap();
-        let d = db.get_meeting_detail(3).unwrap().unwrap();
-        assert_eq!((d.action_items[0].cita.as_ref(), d.decision_citas.first().cloned().flatten().as_ref()), (Some(&cita), Some(&cita)));
+        // Las notas viejas quedan como estaban: sin cita (las reuniones ya no se enseñan desde la
+        // 2.3.4, ADR 0001, pero sus filas y columnas siguen: regla 2).
+        {
+            let conn = db.conn.lock();
+            let (n, sin_cita, hecha): (i64, i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), SUM(cita IS NULL), (SELECT done FROM meeting_actions WHERE meeting_id = 2 AND idx = 1) FROM meeting_actions WHERE meeting_id = 2",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!((n, sin_cita, hecha), (4, 4, 1));
+            let (dec, citas): (String, String) = conn.query_row("SELECT decisions, decision_citas FROM meetings WHERE id = 2", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(serde_json::from_str::<Vec<String>>(&dec).unwrap().len(), 2);
+            assert_eq!(citas, "[]");
+            // Las columnas nuevas guardan una cita y la devuelven tal cual.
+            let cita = r#"{"text":"Ana revisa el contrato el lunes.","speaker":"them","atMs":0,"turn":0}"#;
+            conn.execute("UPDATE meeting_actions SET cita = ?1 WHERE meeting_id = 3 AND idx = 0", params![cita]).unwrap();
+            conn.execute("UPDATE meetings SET decision_citas = ?1 WHERE id = 3", params![format!("[{cita}]")]).unwrap();
+            let (a, d): (String, String) = conn
+                .query_row("SELECT (SELECT cita FROM meeting_actions WHERE meeting_id = 3 AND idx = 0), decision_citas FROM meetings WHERE id = 3", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!((a.as_str(), d), (cita, format!("[{cita}]")));
+        }
         let full = dump(&db.conn.lock());
         drop(db);
         // Reabrir: idempotente.
@@ -3271,8 +3320,7 @@ mod nsn_integridad {
         db.add_word("Txonso", None, &["chonso".to_string()]).unwrap();
         db.add_snippet("mi correo", "alguien@example.com").unwrap();
         db.save_note(None, "nota importante").unwrap();
-        let m = db.create_meeting("Reunión de prueba", Some("Teams")).unwrap();
-        db.add_segment(&Segment { meeting_id: m.id, speaker: "me".into(), start_ms: 0, end_ms: 900, text: "cerramos el presupuesto".into(), ..Default::default() }).unwrap();
+        test_meeting(db, "Reunión de prueba", "cerramos el presupuesto");
         let mut s = db.load_settings();
         s.sounds = false;
         db.save_settings(&s).unwrap();
@@ -3302,7 +3350,8 @@ mod nsn_integridad {
         assert_eq!(read_meta(&restored.conn.lock(), "copia_de").unwrap(), id, "la copia dice de qué base es");
         assert!(!copies.join(copy.file_name().unwrap()).with_extension("db-parcial").exists());
         assert_eq!(restored.list_history(None, 100, 0).unwrap().len(), 20);
-        assert_eq!(restored.list_meetings(Some("presupuesto"), 10, 0).unwrap().len(), 1, "la búsqueda de reuniones funciona en la copia");
+        assert_eq!(test_meeting_hits(&restored, "presupuesto"), 1, "la búsqueda de reuniones funciona en la copia");
+        assert!(restored.has_saved_meetings().unwrap(), "la copia conserva las reuniones guardadas");
         drop((db, restored));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3714,9 +3763,10 @@ mod nsn_integridad {
         for n in db.list_notes().unwrap() {
             db.delete_note(n.id).unwrap();
         }
-        for m in db.list_meetings(None, 100, 0).unwrap() {
-            db.delete_meeting(m.meeting.id).unwrap();
-        }
+        db.conn
+            .lock()
+            .execute_batch("DELETE FROM meeting_segments; DELETE FROM meeting_actions; DELETE FROM meetings; DELETE FROM meeting_fts;")
+            .unwrap();
         let mut s = db.load_settings();
         s.sounds = true;
         s.first_name = "tras borrar".into();

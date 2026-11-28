@@ -45,7 +45,7 @@ fn update_label(lang: &str, version: &str) -> String {
 
 /// Muestra el hub. Al cerrarlo se destruye (su WebView2 ocupa ~300 MB que no hace falta tener
 /// cogidos en la bandeja), así que si no existe se crea de nuevo con `query` en la URL (`page=…`,
-/// `meeting=…`, `settings=…`, que `hub.js` lee al arrancar). Devuelve si ya existía: solo entonces
+/// `settings=…`, que `hub.js` lee al arrancar). Devuelve si ya existía: solo entonces
 /// tiene sentido mandarle eventos, porque una página recién creada aún no escucha.
 fn ensure_hub(app: &AppHandle, query: &str) -> bool {
     // Mac: con el panel abierto, Pronto sale en el Dock y en Cmd+Tab.
@@ -80,7 +80,7 @@ pub fn show_hub(app: &AppHandle) {
 /// Muestra el hub y, con `page`, le pide navegar (`hub://navigate { page, id? }`).
 pub fn open_hub(app: &AppHandle, page: Option<&str>, id: Option<i64>) {
     let query = match (page, id) {
-        (Some(p), Some(id)) => format!("page={p}&meeting={id}"),
+        (Some(p), Some(id)) => format!("page={p}&id={id}"),
         (Some(p), None) => format!("page={p}"),
         _ => String::new(),
     };

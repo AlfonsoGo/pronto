@@ -411,120 +411,7 @@ fn rompedor_carga_dictado_durante_reintento_con_huella() {
 
 // ------------------------------------------------------------------ 4. todo a la vez
 
-/// Dictado (con la marca `active` puesta al «pulsar», como `state.rs:357`) + fase 2 de una reunión
-/// (`transcribe_background_timed`, trozos de 30 s sin parar) + pronunciaciones del hub en bucle
-/// (`pronounce.rs:183`: `transcribe`, cola con prioridad, 1,5 s de audio) + la tubería de texto
-/// en otro hilo (lo que haría un Transform/hub en paralelo). p50/p95 del dictado.
-#[test]
-#[ignore = "rompedor: con la fase 2 en marcha el dictado pasa de 1068 ms (BAJA 8 del informe -b, sin cambios)"]
-fn rompedor_carga_todo_a_la_vez() {
-    let Some((e, s)) = motor() else { return };
-    let active = Arc::new(AtomicBool::new(false));
-    // `Engine` está detrás de `Arc` sin `&mut`: compartir la marca es posible una sola vez (OnceLock).
-    e.share_dictation_flag(active.clone());
-
-    // Solo: referencia de esta ronda (la CPU la comparten otros agentes).
-    let mut solo = Vec::new();
-    for _ in 0..8 {
-        let t = Instant::now();
-        e.transcribe_timed(&s).unwrap();
-        solo.push(ms(t));
-    }
-
-    let parar = Arc::new(AtomicBool::new(false));
-    let trozos = Arc::new(AtomicUsize::new(0));
-    let pron = Arc::new(AtomicUsize::new(0));
-    let trozo = largo(&s, 30);
-    let corto: Vec<f32> = s[..24_000].to_vec();
-    let mut hilos = Vec::new();
-    // `PRONTO_ROMPEDOR_SIN=fase2,pron,texto` quita cargas para ver cuál pesa.
-    let sin = std::env::var("PRONTO_ROMPEDOR_SIN").unwrap_or_default();
-    if !sin.contains("fase2") {
-        let (e, parar, trozos) = (e.clone(), parar.clone(), trozos.clone());
-        hilos.push(std::thread::spawn(move || {
-            while !parar.load(Ordering::SeqCst) {
-                e.transcribe_background_timed(&trozo).unwrap();
-                trozos.fetch_add(1, Ordering::SeqCst);
-            }
-        }));
-    }
-    if !sin.contains("pron") {
-        let (e, parar, pron) = (e.clone(), parar.clone(), pron.clone());
-        hilos.push(std::thread::spawn(move || {
-            while !parar.load(Ordering::SeqCst) {
-                e.transcribe(&corto).unwrap();
-                pron.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(300));
-            }
-        }));
-    }
-    if !sin.contains("texto") {
-        let parar = parar.clone();
-        hilos.push(std::thread::spawn(move || {
-            let mut r = Rng(7);
-            while !parar.load(Ordering::SeqCst) {
-                let _ = caso(&mut r, &[], &[]);
-            }
-        }));
-    }
-    std::thread::sleep(Duration::from_millis(2500));
-    let m0 = mem();
-    let mut v = Vec::new();
-    for i in 0..12 {
-        // Se pulsa el atajo, se «habla» 15 s (aquí 1-2 s para no eternizar) y se suelta.
-        active.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(1000 + (i % 3) * 500));
-        let t = Instant::now();
-        e.transcribe_timed(&s).unwrap();
-        v.push(ms(t));
-        active.store(false, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    parar.store(true, Ordering::SeqCst);
-    for h in hilos {
-        h.join().unwrap();
-    }
-    let m1 = mem();
-    println!("SOLO esta ronda: {}", resumen(&solo));
-    println!("SIN [{sin}]");
-    println!("TODO A LA VEZ: {} · fase 2: {} trozos de 30 s · pronunciaciones: {}", resumen(&v), trozos.load(Ordering::SeqCst), pron.load(Ordering::SeqCst));
-    println!("RSS {:.0}→{:.0} MB, handles {}→{}", m0.0, m1.0, m0.3, m1.3);
-    assert!(pct(&v, 95.0) <= 1068.0, "regla 3 con todo a la vez: {}", resumen(&v));
-}
-
 // ------------------------------------------------------------------ 5. reunión larga: memoria
-
-/// Fase 2 de una reunión larga: trozos de 30 s por `transcribe_background_timed`. Memoria (RSS) y
-/// tiempo por trozo cada 20 trozos: ¿crece sin parar?
-#[test]
-fn rompedor_carga_reunion_larga_memoria() {
-    let Some((e, s)) = motor() else { return };
-    let n: usize = std::env::var("PRONTO_ROMPEDOR_TROZOS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
-    let trozo = largo(&s, 30);
-    let m0 = mem();
-    let mut lineas = Vec::new();
-    let mut v = Vec::new();
-    let mut m20 = m0;
-    for i in 1..=n {
-        let t = Instant::now();
-        e.transcribe_background_timed(&trozo).unwrap();
-        v.push(ms(t));
-        if i % 20 == 0 {
-            let m = mem();
-            if i == 20 {
-                m20 = m;
-            }
-            lineas.push(format!("{i:>4} trozos ({:>3} min de audio): RSS {:.0} MB, privada {:.0} MB, handles {}, trozo p50 {:.0} ms", i / 2, m.0, m.2, m.3, pct(&v[v.len() - 20..], 50.0)));
-        }
-    }
-    let m1 = mem();
-    println!("REUNION {} min en trozos de 30 s · {} · RSS {:.0}→{:.0} MB (privada {:.0}→{:.0})", n / 2, resumen(&v), m0.0, m1.0, m0.2, m1.2);
-    for l in &lineas {
-        println!("  {l}");
-    }
-    // Los primeros trozos calientan el asignador de onnxruntime (+~400 MB una vez); después no debe crecer.
-    assert!(m1.2 - m20.2 < 50.0, "la memoria privada siguió creciendo: {:.0} MB desde el trozo 20", m1.2 - m20.2);
-}
 
 // ------------------------------------------------------------------ 6. cargas del motor a la vez
 
@@ -756,7 +643,7 @@ fn rompedor_carga_huella_de_voz_con_diccionario() {
 /// plazo propio (`ollama::TRANSFORM_TIMEOUT`, 45 s) y el atajo de dictar corta el Transform
 /// (`state::interrupts_transform`, probado en `state::carga_transform`). Aquí: Ollama falso en
 /// 127.0.0.1 que acepta y no contesta, `transform_text_within` (lo que corre el hilo) con el plazo
-/// acortado a `PRONTO_ROMPEDOR_PLAZO_S` (3 s por defecto) y la fase 2 esperando la marca.
+/// acortado a `PRONTO_ROMPEDOR_PLAZO_S` (3 s por defecto).
 #[test]
 fn rompedor_carga_transform_con_ollama_colgado() {
     let plazo: u64 = std::env::var("PRONTO_ROMPEDOR_PLAZO_S").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
@@ -788,28 +675,16 @@ fn rompedor_carga_transform_con_ollama_colgado() {
             })
             .unwrap();
     }
-    // Fase 2 de una reunión: intenta empezar un trozo.
-    let (ftx, frx) = std::sync::mpsc::channel();
-    {
-        let e = engine.clone();
-        std::thread::spawn(move || {
-            let t = Instant::now();
-            let _ = e.transcribe_background_timed(&[0.0; 160]);
-            let _ = ftx.send(ms(t));
-        });
-    }
     let margen = Duration::from_secs(plazo + 5);
     let fin = rx.recv_timeout(margen);
-    let fase2 = frx.recv_timeout(Duration::from_secs(2));
     match &fin {
-        Ok((t, e)) => println!("TRANSFORM terminó en {t:.0} ms: {e:?} · fase 2 esperó {fase2:?} ms"),
-        Err(_) => println!("TRANSFORM sigue sin terminar a los {} s (active={}) · ¿la fase 2 empezó su trozo? {}", margen.as_secs(), active.load(Ordering::SeqCst), fase2.is_ok()),
+        Ok((t, e)) => println!("TRANSFORM terminó en {t:.0} ms: {e:?}"),
+        Err(_) => println!("TRANSFORM sigue sin terminar a los {} s (active={})", margen.as_secs(), active.load(Ordering::SeqCst)),
     }
-    let (t, msg) = fin.expect("con Ollama colgado, el Transform (y con él el dictado y la fase 2) sigue parado");
+    let (t, msg) = fin.expect("con Ollama colgado, el Transform (y con él el dictado) sigue parado");
     assert!(t <= (plazo * 1000 + 2000) as f64, "tardó {t:.0} ms con un plazo de {plazo} s");
     assert_eq!(msg.as_deref(), Some("Ollama no respondió a tiempo"), "el mensaje no debe decir «no se pudo contactar»");
     assert!(!active.load(Ordering::SeqCst), "`active` sigue puesta");
-    assert!(fase2.is_ok(), "la fase 2 no pudo empezar su trozo al volver `active` a false");
     assert!(crate::ollama::TRANSFORM_TIMEOUT <= Duration::from_secs(45));
 }
 
