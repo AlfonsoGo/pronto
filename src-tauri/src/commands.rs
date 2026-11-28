@@ -43,6 +43,7 @@ pub fn apply_settings(app: &AppHandle, st: &Arc<AppState>, mut new: Settings) ->
         };
         new.meeting_auto_confirmed = meeting_confirmed(prev.meeting_auto_confirmed, prev.meeting_auto, new.meeting_auto, new.meeting_auto_confirmed);
         new.usage_stats = prev.usage_stats;
+        new.usage_notice_version = prev.usage_notice_version.clone();
     }
     new.meeting_detect = new.meeting_auto != MeetingAuto::Off;
     // Una carpeta del modelo nueva no se guarda hasta que el motor la carga bien: si no vale (le
@@ -53,6 +54,7 @@ pub fn apply_settings(app: &AppHandle, st: &Arc<AppState>, mut new: Settings) ->
     let old = {
         let mut w = st.settings.write();
         new.usage_stats = w.usage_stats; // solo lo cambia `set_usage_stats`
+        new.usage_notice_version = w.usage_notice_version.clone(); // solo lo cambia `usage_notice_seen`
         std::mem::replace(&mut *w, new.clone())
     };
 
@@ -152,24 +154,32 @@ pub fn save_settings(app: AppHandle, st: St, settings: Settings) -> Result<(), S
     apply_settings(&app, st.inner(), settings)
 }
 
-/// La decisión sobre las estadísticas de uso: el único camino que la cambia.
+/// El interruptor de las estadísticas de uso (ADR 0002): el único camino que lo cambia.
 #[tauri::command]
 pub fn set_usage_stats(app: AppHandle, st: St, enabled: bool) -> Result<(), String> {
-    let (old, s) = {
+    let s = {
         let mut w = st.settings.write();
-        let old = std::mem::replace(&mut w.usage_stats, Some(enabled));
-        (old, w.clone())
+        w.usage_stats = Some(enabled);
+        w.clone()
     };
-    st.db.usage_sync(old, s.usage_stats, chrono::Local::now().date_naive()).map_err(err)?;
+    st.db.usage_sync(crate::uso::allowed(&s), chrono::Local::now().date_naive()).map_err(err)?;
     st.db.save_settings(&s).map_err(err)?;
     let _ = app.emit("settings://changed", s);
     Ok(())
 }
 
-/// Código de instalación de las estadísticas de uso, para enseñarlo y poder pedir el borrado.
+/// «Entendido» en el aviso de estadísticas: el único camino que lo da por visto. Hasta aquí no sale nada.
 #[tauri::command]
-pub fn usage_id(st: St) -> Result<Option<String>, String> {
-    st.db.usage_id().map_err(err)
+pub fn usage_notice_seen(app: AppHandle, st: St) -> Result<(), String> {
+    let s = {
+        let mut w = st.settings.write();
+        w.usage_notice_version = Some(crate::uso::notice_stamp());
+        w.clone()
+    };
+    st.db.usage_sync(crate::uso::allowed(&s), chrono::Local::now().date_naive()).map_err(err)?;
+    st.db.save_settings(&s).map_err(err)?;
+    let _ = app.emit("settings://changed", s);
+    Ok(())
 }
 
 /// Restablece los atajos a los de fábrica y devuelve los ajustes resultantes.
