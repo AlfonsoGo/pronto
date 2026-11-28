@@ -198,15 +198,23 @@ impl Cifras {
     }
 }
 
+/// Formato con el que se mide: los números sueltos en letra, como un perfil con «números en letra».
+/// Las referencias de los tres conjuntos (frases propias, grabaciones de Txonso y FLEURS) llevan los
+/// números en letra: con las cifras de la 2.3.4 («dos» → «2») cada número contaba como palabra mal sin
+/// que el motor oyera peor (medido el 28-nov: los +2/+1 palabras de WER eran solo «dos», «tres» y
+/// «veintiuna»). Lo que entiende el motor se mide aquí; los números en cifras, en tests/banco-numeros.
+/// Todo lo demás (correos, webs, horas, euros, %) sale como lo pega Pronto.
+pub const FORMATO_BANCO: crate::text::FormatOpts = crate::text::FormatOpts { numeros_en_letra: true };
+
 /// Texto final de un dictado tal como lo pega Pronto sin pulido: `transcribe_heard` + `text::process`
-/// con el diccionario (ajustes de fábrica, estilo «Otros» = casual).
+/// con el diccionario (ajustes de fábrica, estilo «Otros» = casual), con `FORMATO_BANCO`.
 pub fn dictar(engine: &Engine, words: &[Word], audio: &[f32]) -> (String, f64) {
     let t0 = Instant::now();
     engine.set_vocabulary(&crate::state::vocabulary(words));
     let (_, oido, _) = crate::state::transcribe_heard(engine, words, audio, false).expect("transcribir");
     let s = crate::models::Settings::default();
     let options = crate::text::Options { cleanup: s.cleanup_level, press_enter: s.press_enter_command, tone: crate::models::Tone::Casual, words, snippets: &[] };
-    let texto = crate::text::process(&oido, &options).text;
+    let texto = crate::text::process_con(&oido, &options, FORMATO_BANCO).text;
     (texto, t0.elapsed().as_secs_f64() * 1000.0)
 }
 
@@ -238,7 +246,7 @@ pub fn medir(engine: &Arc<Engine>, words: &[Word], muestras: &[Muestra], vista: 
             println!("   final: {texto}");
         }
         if vista {
-            let v = crate::vivo::tests_vista_al_soltar(engine, words, &m.audio);
+            let v = crate::vivo::tests_vista_al_soltar(engine, words, &m.audio, FORMATO_BANCO);
             let ev = alinear(&referencia, &palabras(&v));
             let (_, vb, vf) = cuenta_diccionario(&m.referencia, &v, &obj);
             c.vista_palabras += referencia.len();
