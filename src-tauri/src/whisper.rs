@@ -271,14 +271,19 @@ fn fits_two(model: &WhisperModel, vram: u64) -> bool {
 const AUTO_LANGS: &str = "es,en";
 
 /// Lo que se le pasa a whisper.cpp como idioma: «auto» (o nada) → `AUTO_LANGS`; «libre» (solo bancos)
-/// → la detección de Whisper entre sus 99 idiomas; un código ISO, tal cual.
-fn whisper_language(language: &str) -> &str {
+/// → la detección de Whisper entre sus 99 idiomas; un código ISO, como lista de uno («es,es»).
+///
+/// Con un idioma fijo («es» a secas) whisper.cpp no pasa por la detección y da «no hay voz» = 0 en todos
+/// los segmentos (medido el 28-nov-2026: 27 de 27, voz y ruido), así que `es_silencio` solo podía tirar
+/// texto basura y un zumbido de 60 Hz o un pitido salían como «www.global.com». Como lista pasa por el
+/// mismo camino que el «automático», donde se midieron los umbrales (BELTR-PRT-30), y sale ese idioma.
+fn whisper_language(language: &str) -> String {
     match language {
-        "" | "auto" => AUTO_LANGS,
-        "libre" => "auto",
-        // Un código ISO de dos letras tal cual; cualquier otra cosa (ajuste a mano, «PT,GL») → español o inglés.
-        l if l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase()) => l,
-        _ => AUTO_LANGS,
+        "" | "auto" => AUTO_LANGS.into(),
+        "libre" => "auto".into(),
+        // Un código ISO de dos letras; cualquier otra cosa (ajuste a mano, «PT,GL») → español o inglés.
+        l if l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase()) => format!("{l},{l}"),
+        _ => AUTO_LANGS.into(),
     }
 }
 
@@ -433,8 +438,9 @@ impl Whisper {
 
     /// Una inferencia en `ctx`, con `tweak` aplicado a los parámetros al final (bancos de medida).
     fn run(&self, ctx: &Ctx, samples: &[f32], language: &str, tweak: impl FnOnce(&mut FullParams)) -> Timed {
+        let lang = whisper_language(language);
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        p.set_language(Some(whisper_language(language)));
+        p.set_language(Some(&lang));
         p.set_n_threads(self.threads);
         p.set_print_progress(false);
         p.set_print_realtime(false);
@@ -753,7 +759,9 @@ mod tests {
     fn automatico_es_espanol_o_ingles() {
         assert_eq!(whisper_language("auto"), "es,en");
         assert_eq!(whisper_language(""), "es,en");
-        assert_eq!(whisper_language("en"), "en");
+        // Un idioma fijo va como lista de uno: pasa por la detección y «no hay voz» sale medido.
+        assert_eq!(whisper_language("en"), "en,en");
+        assert_eq!(whisper_language("es"), "es,es");
         assert_eq!(whisper_language("libre"), "auto");
         // Ajustes raros (rompedor 24-oct, BAJA 3): nunca la detección libre ni un idioma -1.
         for raro in ["PT,GL", " pt, gl", "pt;gl", "español", "ES"] {
