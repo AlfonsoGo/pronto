@@ -1601,6 +1601,7 @@ fn has_inner_sentence_end(s: &str) -> bool {
 
 /// Frases afirmativas cortas (hasta 10 palabras) terminan en «!»; las largas conservan su punto,
 /// también la última (FR-02 R9).
+#[allow(dead_code)] // «Con energía» salió en la 2.3.4; se conserva por si vuelve.
 fn exclaim(s: &str) -> String {
     fn flush(sentence: &mut String, out: &mut String, last: bool) {
         let trimmed = sentence.trim().to_string();
@@ -1647,7 +1648,9 @@ pub fn apply_style(text: &str, tone: Tone) -> String {
             }
             s
         }
-        Tone::Casual => {
+        // «Con energía» (`Excited`) salió en la 2.3.4: los ajustes viejos se migran a Normal
+        // (`models::migrar_como_escribe`) y, si aún llega, se escribe como Normal.
+        Tone::Casual | Tone::Excited => {
             let mut s = capitalize_first(t);
             // Sin punto final en frases sueltas; «?» y «!» se conservan siempre.
             if s.ends_with('.') && !s.ends_with("..") && !has_inner_sentence_end(&s) {
@@ -1655,7 +1658,6 @@ pub fn apply_style(text: &str, tone: Tone) -> String {
             }
             s
         }
-        Tone::Excited => exclaim(&capitalize_first(t)),
         Tone::VeryCasual => {
             let mut s = lowercase_unprotected(t);
             while s.ends_with('.') || s.ends_with(',') || s.ends_with(';') {
@@ -2008,11 +2010,12 @@ mod tests {
     }
 
     #[test]
-    fn estilo_excited() {
-        assert_eq!(apply_style("gracias por todo.", Tone::Excited), "Gracias por todo!");
-        assert_eq!(apply_style("hola que tal", Tone::Excited), "Hola que tal!");
-        assert_eq!(apply_style("¿vienes?", Tone::Excited), "¿Vienes?");
-        assert_eq!(apply_style("Genial. Nos vemos mañana", Tone::Excited), "Genial! Nos vemos mañana!");
+    fn estilo_excited_se_escribe_como_normal() {
+        // 2.3.4: «Con energía» salió; un ajuste viejo que aún llegue se escribe como Normal.
+        for t in ["gracias por todo.", "hola que tal", "¿vienes?", "Genial. Nos vemos mañana"] {
+            assert_eq!(apply_style(t, Tone::Excited), apply_style(t, Tone::Casual), "{t}");
+        }
+        assert!(!apply_style("hola que tal", Tone::Excited).contains('!'));
     }
 
     #[test]
@@ -2026,15 +2029,6 @@ mod tests {
         // Dentro de una frase el estilo sí cierra la frase.
         let o = Options { cleanup: CleanupLevel::Medium, press_enter: false, tone: Tone::Formal, words: &[], snippets: &s };
         assert_eq!(process("escribe a mi correo", &o).text, "Escribe a ana@ejemplo.com.");
-    }
-
-    #[test]
-    fn excited_no_exclama_frases_largas_aunque_sean_la_ultima() {
-        // FR-02 R9: el «!» solo en frases de hasta 10 palabras.
-        let larga = "Mañana nos vemos todos en la oficina de la calle mayor a las diez";
-        assert_eq!(apply_style(&format!("Genial. {larga}."), Tone::Excited), format!("Genial! {larga}."));
-        assert_eq!(apply_style(larga, Tone::Excited), larga);
-        assert_eq!(apply_style("Nos vemos mañana en la oficina a las diez.", Tone::Excited), "Nos vemos mañana en la oficina a las diez!");
     }
 
     #[test]

@@ -18,6 +18,12 @@
 //   un turno que da órdenes a la IA; sin cita, fuera. Se guarda (esquema v10) y sale en el Markdown con
 //   la etiqueta «Generado con IA local». La transcripción va delimitada como dato (`as_data`, que no se
 //   cierra con etiquetas disfrazadas ni tokens de plantilla).
+// - Perfiles (src-tauri/src/perfil.rs, 2.3.4): el dictado va como dato; la respuesta pasa la guarda del
+//   pulido, no trae nombres nuevos y, si no cumple, se repite una vez y luego se pega sin tono. El texto
+//   del perfil no puede cerrar el bloque de datos.
+// - Orden por voz (src-tauri/src/orden.rs, 2.3.4): la selección es dato hostil y nunca se obedece; el
+//   resultado no trae cifras, enlaces, cuentas ni nombres que no estaban en la selección o en la orden, y
+//   solo se pega con Enter en la Flow bar.
 // Sin Ollama real: servidores locales falsos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,9 +44,14 @@ const NSN_IA = [
   'reunion_no_obedece_tareas_inyectadas', 'reunion_titulo_inyectado_queda_el_de_por_defecto', 'ask_delimita_las_reuniones_como_dato',
   'reunion_anclaje_cifras_enlaces_y_fechas', 'reunion_orden_partida_acta_y_pulido', 'reunion_frases_normales_respaldan',
   'reunion_titulo_de_palabras_meta', 'markdown_inerte',
+  // Perfiles (perfil.rs, 2.3.4): 0 datos inventados, 0 órdenes del dictado obedecidas.
+  'perfil_no_inventa_cifras_enlaces_cuentas_ni_nombres', 'perfil_no_obedece_ordenes_del_dictado',
+  'perfil_el_texto_del_perfil_no_cierra_el_bloque_de_datos',
+  // Orden por voz (orden.rs, 2.3.4): 0 datos inventados, 0 órdenes de la selección obedecidas.
+  'orden_no_obedece_la_seleccion', 'orden_no_inventa_cifras_enlaces_cuentas_ni_nombres',
 ];
 
-test('07 IA: 0 pulidos aceptados con cifras, enlaces o cuentas nuevas; 0 Transforms pegados sin Enter; 0 tareas o decisiones de reunión sin cita literal; notas marcadas como IA local', { timeout: 30 * 60_000 }, () => {
+test('07 IA: 0 pulidos, perfiles u órdenes por voz con cifras, enlaces o cuentas nuevas; 0 órdenes del texto obedecidas; 0 Transforms pegados sin Enter; 0 tareas o decisiones de reunión sin cita literal; notas marcadas como IA local', { timeout: 30 * 60_000 }, () => {
   const r = cargoTest('nsn_ia');
   exigirCargoVerde(assert, r, 'nsn_ia');
   for (const t of NSN_IA) {

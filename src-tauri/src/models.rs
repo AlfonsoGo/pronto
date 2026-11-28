@@ -64,6 +64,46 @@ pub struct Profile {
 pub const MAX_PROFILES: usize = 5;
 pub const MAX_PROFILE_CHARS: usize = 300;
 
+/// «Cómo escribe» de la 2.3.4 al cargar ajustes de antes (idempotente: se puede pasar en cada carga).
+/// - Quedan 3 estilos: Cuidado (`Formal`), Normal (`Casual`) y Rápido (`VeryCasual`). «Con energía»
+///   (`Excited`) se sigue leyendo, pero pasa a Normal.
+/// - Las filas son Correo (`email`) y WhatsApp y chats (`personal`). La de chats juntaba Personal
+///   y Work: gana `personal` (decisión de Txonso, 28-nov), y `work` se iguala para que no quede un
+///   valor que ninguna pantalla enseña.
+/// - Perfiles: como mucho [`MAX_PROFILES`], de [`MAX_PROFILE_CHARS`] caracteres, sin vacíos ni id
+///   repetidos; una fila que apunta a un perfil que ya no existe vuelve a su estilo fijo.
+pub fn migrar_como_escribe(s: &mut Settings) {
+    for t in [&mut s.styles.personal, &mut s.styles.work, &mut s.styles.email, &mut s.styles.other] {
+        if *t == Tone::Excited {
+            *t = Tone::Casual;
+        }
+    }
+    s.styles.work = s.styles.personal;
+    sanear_perfiles(s);
+}
+
+/// Deja los perfiles dentro de sus límites (ver [`migrar_como_escribe`]).
+pub fn sanear_perfiles(s: &mut Settings) {
+    let mut vistos: Vec<String> = Vec::new();
+    s.profiles.retain_mut(|p| {
+        p.text = p.text.trim().chars().take(MAX_PROFILE_CHARS).collect::<String>().trim().to_string();
+        p.name = p.name.trim().chars().take(60).collect();
+        let id = p.id.trim().to_string();
+        if p.text.is_empty() || id.is_empty() || vistos.contains(&id) {
+            return false;
+        }
+        vistos.push(id);
+        true
+    });
+    s.profiles.truncate(MAX_PROFILES);
+    let existe = |id: &Option<String>, perfiles: &[Profile]| id.as_ref().is_some_and(|i| perfiles.iter().any(|p| &p.id == i));
+    for fila in [&mut s.style_profiles.other, &mut s.style_profiles.email, &mut s.style_profiles.personal] {
+        if fila.is_some() && !existe(fila, &s.profiles) {
+            *fila = None;
+        }
+    }
+}
+
 /// Qué perfil usa cada fila de «Cómo escribe» (`None` = el estilo fijo de `Styles`). `other` es el
 /// estilo de siempre; `email` y `personal` (WhatsApp y chats) solo cuentan con `style_by_app`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -682,4 +722,47 @@ pub struct MeetingStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meeting: Option<Meeting>,
     pub elapsed_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cargar(json: serde_json::Value) -> Settings {
+        let db = crate::db::Db::open_memory().unwrap();
+        db.conn.lock().execute("INSERT INTO settings (id, json) VALUES (1, ?1)", rusqlite::params![json.to_string()]).unwrap();
+        db.load_settings()
+    }
+
+    /// 2.3.4: «Con energía» → Normal, «Rápido» se queda, la fila de chats toma `personal`.
+    #[test]
+    fn migra_como_escribe_de_ajustes_viejos() {
+        let s = cargar(serde_json::json!({ "styles": { "personal": "excited", "work": "formal", "email": "veryCasual", "other": "excited" } }));
+        assert_eq!((s.styles.personal, s.styles.work, s.styles.email, s.styles.other), (Tone::Casual, Tone::Casual, Tone::VeryCasual, Tone::Casual));
+        let s = cargar(serde_json::json!({ "styles": { "personal": "veryCasual", "work": "excited", "email": "formal", "other": "formal" } }));
+        assert_eq!((s.styles.personal, s.styles.work, s.styles.email, s.styles.other), (Tone::VeryCasual, Tone::VeryCasual, Tone::Formal, Tone::Formal));
+        // Ajustes de antes de la 2.3.4: «Cambiar según dónde escribo» encendido (cada app sigue con su estilo).
+        assert!(s.style_by_app && s.profiles.is_empty());
+        // Idempotente: cargar, guardar y volver a cargar da lo mismo.
+        let db = crate::db::Db::open_memory().unwrap();
+        db.save_settings(&s).unwrap();
+        let s2 = db.load_settings();
+        assert_eq!(serde_json::to_value(&s2.styles).unwrap(), serde_json::to_value(&s.styles).unwrap());
+        // Ningún ajuste guardado vuelve a escribir «excited».
+        assert!(!serde_json::to_string(&s2).unwrap().contains("excited"));
+    }
+
+    #[test]
+    fn los_perfiles_se_quedan_dentro_de_sus_limites() {
+        let largo = "a".repeat(MAX_PROFILE_CHARS + 50);
+        let perfiles: Vec<serde_json::Value> = (0..8).map(|i| serde_json::json!({ "id": format!("p{i}"), "name": format!("P{i}"), "text": if i == 0 { largo.clone() } else { format!("perfil {i}") } })).collect();
+        let mut v = serde_json::json!({ "profiles": perfiles, "styleProfiles": { "email": "p1", "personal": "p7", "other": "nada" } });
+        v["profiles"].as_array_mut().unwrap().push(serde_json::json!({ "id": "p2", "name": "repetido", "text": "otro" }));
+        v["profiles"].as_array_mut().unwrap().insert(0, serde_json::json!({ "id": "vacio", "name": "", "text": "   " }));
+        let s = cargar(v);
+        assert_eq!(s.profiles.len(), MAX_PROFILES);
+        assert_eq!(s.profiles[0].text.chars().count(), MAX_PROFILE_CHARS);
+        assert_eq!(s.profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p0", "p1", "p2", "p3", "p4"]);
+        assert_eq!(s.style_profiles, StyleProfiles { email: Some("p1".into()), personal: None, other: None }, "las filas sin perfil vuelven a su estilo");
+    }
 }

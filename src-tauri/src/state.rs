@@ -1087,13 +1087,10 @@ fn end_ui(app: &AppHandle, st: &Arc<AppState>, epoch: u64, state: &'static str, 
     });
 }
 
+/// Estilo de la fila de «Cómo escribe» que toca (`perfil::estilo`): con «Cambiar según dónde escribo»,
+/// Correo y WhatsApp/chats llevan el suyo; con un perfil en la fila, la base es Normal.
 fn category_tone(settings: &Settings, cat: Category) -> Tone {
-    match cat {
-        Category::Personal => settings.styles.personal,
-        Category::Work => settings.styles.work,
-        Category::Email => settings.styles.email,
-        Category::Other => settings.styles.other,
-    }
+    crate::perfil::estilo(settings, cat).0
 }
 
 /// Error mostrable en la Flow bar, con su `kind` opcional.
@@ -1403,7 +1400,9 @@ pub(crate) fn dictar_con(
         return Err(f);
     }
     let settings = st.settings.read().clone();
-    let tone = category_tone(&settings, text::category_for_app(&target.exe, &target.title));
+    let cat = text::category_for_app(&target.exe, &target.title);
+    let (tone, perfil) = crate::perfil::estilo(&settings, cat);
+    let perfil = perfil.cloned();
     let (polish, pasted) = finish_dictation_con(
         &st.db,
         &settings,
@@ -1412,6 +1411,7 @@ pub(crate) fn dictar_con(
         &processed,
         &dictionary(st),
         tone,
+        perfil.as_ref(),
         &target.display_name(),
         duration_ms,
         piezas.as_deref().map(|p| (p, pulidor)),
@@ -1423,7 +1423,10 @@ pub(crate) fn dictar_con(
         |text| if text.trim().is_empty() { Ok(()) } else { pegar(text, st.esperar_grabacion()) },
     );
     pasted?;
-    if polish.failed {
+    if perfil.is_some() && (polish.failed || !settings.ai_polish) {
+        // Un perfil sin IA se escribe como Normal (regla 4): aviso suave, ya con el texto pegado.
+        aviso(crate::perfil::AVISO_SIN_IA);
+    } else if polish.failed {
         // Aviso suave, ya con el texto pegado.
         aviso("Pegado sin pulir: Ollama no respondió");
     }
@@ -1448,7 +1451,7 @@ fn finish_dictation(
     on_saved: impl FnOnce(HistoryItem),
     paste: impl FnOnce(&str) -> Result<(), Failure>,
 ) -> (polish::Outcome, Result<(), Failure>) {
-    finish_dictation_con(db, settings, samples, raw, processed, words, tone, app_name, duration_ms, None, on_saved, paste)
+    finish_dictation_con(db, settings, samples, raw, processed, words, tone, None, app_name, duration_ms, None, on_saved, paste)
 }
 
 /// `finish_dictation` con el dictado partido en trozos (segmentos confirmados + cola, BELTR-PRT-16):
@@ -1462,14 +1465,18 @@ fn finish_dictation_con(
     processed: &text::Processed,
     words: &[crate::models::Word],
     tone: Tone,
+    perfil: Option<&crate::models::Profile>,
     app_name: &str,
     duration_ms: i64,
     piezas: Option<(&[String], Option<&polish::Pulidor>)>,
     on_saved: impl FnOnce(HistoryItem),
     paste: impl FnOnce(&str) -> Result<(), Failure>,
 ) -> (polish::Outcome, Result<(), Failure>) {
-    let mut polish = match piezas {
-        Some((p, pulidor)) if processed.fixes_snippets == 0 => polish::apply_pieces(settings, &processed.text, p, pulidor, tone),
+    let mut polish = match (perfil, piezas) {
+        // Perfil (2.3.4): las 3 capas de `perfil.rs` sobre el texto entero (un snippet no se toca).
+        (Some(p), _) if processed.fixes_snippets == 0 => crate::perfil::aplicar(settings, &processed.text, p),
+        (Some(_), _) => polish::Outcome { text: processed.text.clone(), polished: false, failed: false },
+        (None, Some((p, pulidor))) if processed.fixes_snippets == 0 => polish::apply_pieces(settings, &processed.text, p, pulidor, tone),
         _ => polish::apply(settings, &processed.text, tone, processed.fixes_snippets),
     };
     // El pulido no deshace el diccionario: si el modelo escribe «Beltran Labs» o «Github», vuelven
@@ -1478,7 +1485,12 @@ fn finish_dictation_con(
         let fixed = text::apply_dictionary(&polish.text, words);
         // La guarda del pulido se repite tras el diccionario (regla 7): si el modelo metió «mi web» y un
         // reemplazo la convierte en «beltranlabs.com», saldría un enlace que no se dijo → sin pulir.
-        if crate::anclaje::unanchored(&fixed, &crate::anclaje::Source::new(&processed.text)).is_some() {
+        // Lo que escribió la persona en su perfil («firma: Ana, 600 123 456») también respalda.
+        let mut fuente = crate::anclaje::Source::new(&processed.text);
+        if let Some(p) = perfil {
+            fuente.add(&p.text);
+        }
+        if crate::anclaje::unanchored(&fixed, &fuente).is_some() {
             eprintln!("[polish] descartado: tras el diccionario trae algo que no se dijo");
             polish.text = processed.text.clone();
             polish.polished = false;
@@ -1728,7 +1740,11 @@ fn start_live(app: &AppHandle, st: &Arc<AppState>, tap: audio::Tap, vista: bool,
             let processed = run_pipeline_with(&st3, &oido, &words, &target.exe, &target.title);
             if processed.fixes_snippets == 0 {
                 let settings = st3.settings.read().clone();
-                p.encolar(&processed.text, category_tone(&settings, text::category_for_app(&target.exe, &target.title)));
+                // Con un perfil, el texto entero pasa por `perfil::aplicar` al soltar: no se pule por trozos.
+                let (tone, perfil) = crate::perfil::estilo(&settings, text::category_for_app(&target.exe, &target.title));
+                if perfil.is_none() {
+                    p.encolar(&processed.text, tone);
+                }
             }
         }
         Some(oido)
@@ -1749,7 +1765,11 @@ fn start_live(app: &AppHandle, st: &Arc<AppState>, tap: audio::Tap, vista: bool,
             let processed = run_pipeline_with(&st4, &oido, &words, &target.exe, &target.title);
             if processed.fixes_snippets == 0 {
                 let settings = st4.settings.read().clone();
-                p.encolar(&processed.text, category_tone(&settings, text::category_for_app(&target.exe, &target.title)));
+                // Con un perfil, el texto entero pasa por `perfil::aplicar` al soltar: no se pule por trozos.
+                let (tone, perfil) = crate::perfil::estilo(&settings, text::category_for_app(&target.exe, &target.title));
+                if perfil.is_none() {
+                    p.encolar(&processed.text, tone);
+                }
             }
         }
         Some(oido)
@@ -1919,6 +1939,30 @@ mod nsn_experiencia {
         let (outcome, _) = finish_dictation(&db, &s, &audio, &local.text, &local, &words, Tone::Casual, "Notepad", 1000, |_| {}, |_| Ok(()));
         assert_eq!(outcome.text, "te paso el presupuesto mañana sin falta");
         assert!(!outcome.polished && !outcome.text.contains("beltranlabs.com"));
+    }
+
+    /// 2.3.4: con un perfil en la fila, el dictado pasa por las 3 capas de `perfil.rs` (no por el pulido de
+    /// siempre) y se guarda en el historial con el texto local como «sin pulir». Sin IA, se pega como Normal.
+    #[test]
+    fn el_perfil_se_aplica_al_dictado_y_sin_ia_se_escribe_como_normal() {
+        let _g = ollama::circuit::lock_for_tests();
+        let db = Db::open_memory().unwrap();
+        let audio = samples();
+        let perfil = crate::models::Profile { id: "p".into(), name: "Formal".into(), text: "de usted y sin punto final".into() };
+        let (url, prompts) = ollama::fake_server(vec!["Le envío el presupuesto mañana, ya que hoy no me da tiempo.".to_string()]);
+        let s = Settings { ai_polish: true, ollama_url: url, ai_polish_timeout_ms: 5000, ..Settings::default() };
+        let local = processed("Te mando el presupuesto mañana que hoy no me da tiempo");
+        let mut guardado = None;
+        let (o, pasted) = finish_dictation_con(&db, &s, &audio, &local.text, &local, &[], Tone::Casual, Some(&perfil), "Notepad", 1000, None, |it| guardado = Some(it), |_| Ok(()));
+        assert!(pasted.is_ok());
+        assert_eq!(o.text, "Le envío el presupuesto mañana, ya que hoy no me da tiempo");
+        assert!(prompts.recv().unwrap().contains("Trata de usted"), "usa el prompt del perfil, no el del pulido");
+        let it = guardado.unwrap();
+        assert!(it.polished && it.raw_text == local.text, "se puede deshacer");
+        // Pulido apagado: Normal (el texto local), sin llamar a nadie.
+        let s = Settings { ai_polish: false, ..s };
+        let (o, _) = finish_dictation_con(&db, &s, &audio, &local.text, &local, &[], Tone::Casual, Some(&perfil), "Notepad", 1000, None, |_| {}, |_| Ok(()));
+        assert_eq!((o.text.as_str(), o.polished, o.failed), (local.text.as_str(), false, false));
     }
 
     /// Rompedor 22-oct-c, ALTA 1: «Eso es justo lo que quiero decir.» salía vacío de la tubería y
