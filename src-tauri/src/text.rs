@@ -65,6 +65,11 @@ fn escape_markers(text: &str, protected: &mut Vec<String>) -> String {
 }
 
 pub fn process(raw: &str, o: &Options) -> Processed {
+    process_con(raw, o, FormatOpts::default())
+}
+
+/// [`process`] con las opciones de formato de un perfil («números en letra», 2.3.4).
+pub fn process_con(raw: &str, o: &Options, formato: FormatOpts) -> Processed {
     let mut out = Processed::default();
     let (mut text, fillers) = clean_counted(raw, o.cleanup);
     out.fixes_fillers = fillers;
@@ -78,7 +83,7 @@ pub fn process(raw: &str, o: &Options) -> Processed {
     }
     // Correos, teléfonos, horas, euros, % y símbolos dictados → escritos (BELTR-PRT-15). Antes del
     // diccionario (que no toca lo pegado a un enlace o un correo) y antes del pulido (regla 7).
-    text = format_spoken(&text);
+    text = format_spoken_con(&text, formato);
     text = fix_domains(&text, o.words);
     let mut protected: Vec<String> = Vec::new();
     text = escape_markers(&text, &mut protected);

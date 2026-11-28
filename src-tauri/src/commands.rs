@@ -27,6 +27,8 @@ pub fn apply_settings(app: &AppHandle, st: &Arc<AppState>, mut new: Settings) ->
         new.model_dir = Settings::default().model_dir;
     }
     new.ollama_url = resolve_ollama_url(&new.ollama_url, &st.settings.read().ollama_url)?;
+    // 2.3.4: como mucho 5 perfiles de 300 caracteres; una fila sin perfil vuelve a su estilo.
+    crate::models::sanear_perfiles(&mut new);
     // `meetingDetect` (booleano antiguo) y `meetingAuto` van a la par. Si la UI solo cambió el
     // booleano, manda ese; si no, manda `meetingAuto`.
     {

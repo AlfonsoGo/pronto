@@ -1406,7 +1406,8 @@ fn run_pipeline_with(st: &Arc<AppState>, raw: &str, words: &[crate::models::Word
         words,
         snippets: &snippets,
     };
-    text::process(raw, &options)
+    let formato = crate::perfil::formato(&settings, text::category_for_app(app_name, title));
+    text::process_con(raw, &options, formato)
 }
 
 /// Dictado sin texto: el micro recibió audio (el mudo se avisa antes, por el pico) pero no se oyó

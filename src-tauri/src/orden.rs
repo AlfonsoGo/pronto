@@ -17,7 +17,6 @@
 //! Si no vale, se repite una vez diciéndole por qué; si vuelve a fallar, `Err` con el porqué y no se
 //! pega nada. Todo con plazo duro ([`PLAZO`], regla 4).
 // La llamada desde el atajo y la Flow bar la pone el ayudante «orden» (2.3.4); hasta juntar las ramas, nada la usa.
-#![allow(dead_code)]
 
 use crate::anclaje::{self, Reading, Weight};
 use crate::models::Settings;
