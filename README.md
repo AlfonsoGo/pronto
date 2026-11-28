@@ -106,13 +106,31 @@ error y el estado de la reunión («Tomando notas de Teams · Detener»).
 ## Privacidad
 
 - La voz y el texto se procesan en tu equipo y nunca salen de él.
-- Estadísticas de uso: solo si aceptas, una vez al día se envían un código al azar y cifras (día, versión,
-  palabras, tiempo, dictados, reuniones y programa principal si es uno muy conocido) a un servidor propio. Se cambia en Privacidad y datos.
+- Estadísticas de uso: encendidas de entrada y apagables en un clic (ver abajo).
 - Datos en `%APPDATA%\Pronto2\pronto2.db` (SQLite) y el audio de cada dictado en `audio\`, que se
   borra a los 14 días.
 - Conexiones: la descarga única del modelo (Hugging Face), la consulta de versiones a GitHub
-  (se puede apagar), las estadísticas si las aceptas y, si activas la IA local, la descarga de Ollama
+  (se puede apagar), las estadísticas de uso (se pueden apagar) y, si activas la IA local, la descarga de Ollama
   y su modelo. Ollama corre en `localhost`.
+
+### Estadísticas de uso: qué se manda
+
+Desde la 2.3.4 vienen encendidas. La primera vez que abres Pronto (al instalar o al actualizar) sale un aviso
+que lo explica, con un botón «Entendido». Hasta que lo pulsas no se manda nada. Después, una vez al día,
+Pronto manda a un servidor propio (`stats.beltranlabs.com`) las cifras del día anterior:
+
+- cuántas palabras y cuántos dictados hiciste;
+- qué funciones usas, solo como sí o no: orden por voz, perfiles, contexto de pantalla, estilo según la app,
+  pulido con IA, Transforms, atajos de texto y diccionario;
+- el motor de voz (Parakeet o Whisper);
+- el programa donde más dictaste, solo si es uno muy conocido (Word, Chrome, Outlook…); los demás salen como «otro»;
+- la versión de Pronto, el día y tu país (las dos letras de la región de Windows o del Mac; no se mira tu IP).
+
+Nunca se manda tu voz, tu texto, los títulos de tus ventanas ni el nombre de tus archivos. No hay un código fijo
+de tu equipo: cada día va con un código al azar nuevo. La IP no se guarda.
+
+**Cómo se apaga:** Configuración → interruptor «Enviar estadísticas de uso». Con un clic deja de mandarse y
+lo de los días apagados no se manda nunca, aunque las vuelvas a encender.
 
 ## Compilar desde el código
 

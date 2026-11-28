@@ -1395,16 +1395,18 @@ fn lineage(conn: &Connection) -> rusqlite::Result<Option<String>> {
 #[derive(Debug, Default)]
 pub struct DayUsage {
     pub words: i64,
-    pub dictation_ms: i64,
     pub dictations: i64,
-    pub meetings: i64,
-    pub meeting_ms: i64,
+    /// Transforms usados ese día (filas con `transform`).
+    pub transforms: i64,
+    /// Arreglos del diccionario y atajos de texto aplicados ese día.
+    pub dictionary_fixes: i64,
+    pub snippet_fixes: i64,
     pub apps: Vec<(String, i64)>,
 }
 
 impl DayUsage {
     pub fn has_use(&self) -> bool {
-        self.dictations > 0 || self.meetings > 0
+        self.dictations > 0 || self.transforms > 0
     }
 }
 
@@ -2022,62 +2024,30 @@ impl Db {
 
     // ------------------------------------------------------------ estadísticas de uso (`uso.rs`)
 
-    /// Con el «sí»: código nuevo, y hoy cuenta como enviado: lo dictado antes de aceptar no sale nunca.
-    pub fn usage_start(&self, today: NaiveDate) -> Result<()> {
+    /// Lleva la marca de envío al estado de las estadísticas (ADR 0002). `allowed` = interruptor
+    /// encendido y aviso visto (`uso::allowed`). Con permiso y sin marca (o dañada), la marca nace hoy:
+    /// lo dictado antes del aviso o con el interruptor apagado no sale nunca. Sin permiso, se borra.
+    /// El UUID fijo de antes de la 2.3.4 (`uso_id`) se borra siempre: ya no se manda ni se usa.
+    pub fn usage_sync(&self, allowed: bool, today: NaiveDate) -> Result<()> {
         let conn = self.conn.lock();
-        let id = new_base_id(&conn)?;
-        write_meta(&conn, "uso_hasta", &today.to_string())?;
-        write_meta(&conn, "uso_id", &id)?;
+        conn.execute("DELETE FROM meta WHERE key = 'uso_id'", [])?;
+        if !allowed {
+            conn.execute(USAGE_META_DELETE, [])?;
+        } else if read_meta(&conn, "uso_hasta")?.and_then(|d| d.parse::<NaiveDate>().ok()).is_none() {
+            write_meta(&conn, "uso_hasta", &today.to_string())?;
+        }
         Ok(())
     }
 
-    /// Lleva el código al estado de la decisión, solo cuando la decisión cambia.
-    pub fn usage_sync(&self, old: Option<bool>, new: Option<bool>, today: NaiveDate) -> Result<()> {
-        match (old == new, new) {
-            (true, _) => Ok(()),
-            (false, Some(true)) => self.usage_start(today),
-            (false, _) => self.usage_stop(),
-        }
+    /// Último día ya enviado. `None` = sin permiso o dato dañado: no se envía nada.
+    pub fn usage_sent_until(&self) -> Result<Option<NaiveDate>> {
+        Ok(read_meta(&self.conn.lock(), "uso_hasta")?.and_then(|d| d.parse().ok()))
     }
 
-    /// Al arrancar, decisión guardada y código tienen que cuadrar (copia restaurada, cierre a medias):
-    /// un «sí» sin código se vuelve a preguntar y un código sin «sí» se borra.
-    pub fn usage_reconcile(&self, stored: Option<bool>) -> Result<Option<bool>> {
-        match (stored == Some(true), self.usage_state()?.is_some()) {
-            (true, false) => {
-                self.usage_stop()?;
-                Ok(None)
-            }
-            (false, _) if self.usage_id()?.is_some() => {
-                self.usage_stop()?;
-                Ok(stored)
-            }
-            _ => Ok(stored),
-        }
-    }
-
-    pub fn usage_stop(&self) -> Result<()> {
-        self.conn.lock().execute(USAGE_META_DELETE, [])?;
-        Ok(())
-    }
-
-    pub fn usage_id(&self) -> Result<Option<String>> {
-        Ok(read_meta(&self.conn.lock(), "uso_id")?)
-    }
-
-    /// Código y último día enviado. `None` si no hay permiso o el dato está dañado: no se envía.
-    pub fn usage_state(&self) -> Result<Option<(String, NaiveDate)>> {
-        let conn = self.conn.lock();
-        let Some(id) = read_meta(&conn, "uso_id")? else { return Ok(None) };
-        Ok(read_meta(&conn, "uso_hasta")?.and_then(|d| d.parse().ok()).map(|d| (id, d)))
-    }
-
-    /// Solo si ese código sigue vivo: retirar el permiso con un envío en vuelo no deja restos.
-    pub fn usage_mark_sent(&self, id: &str, day: NaiveDate) -> Result<()> {
-        self.conn.lock().execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'uso_hasta' AND EXISTS (SELECT 1 FROM meta WHERE key = 'uso_id' AND value = ?2)",
-            params![day.to_string(), id],
-        )?;
+    /// Solo hacia delante y solo si la marca sigue viva: apagar (y volver a encender) con un envío en
+    /// vuelo no hace que se manden días de cuando estaba apagado.
+    pub fn usage_mark_sent(&self, day: NaiveDate) -> Result<()> {
+        self.conn.lock().execute("UPDATE meta SET value = ?1 WHERE key = 'uso_hasta' AND value < ?1", params![day.to_string()])?;
         Ok(())
     }
 
@@ -2085,21 +2055,21 @@ impl Db {
         let conn = self.conn.lock();
         // Por rango y no con `substr`: usan los índices y no frenan el guardado de un dictado.
         let (from, to) = (day.to_string(), (day + Duration::days(1)).to_string());
-        let (words, dictation_ms, dictations) = conn.query_row(
-            "SELECT COALESCE(SUM(words),0), COALESCE(SUM(duration_ms),0), COUNT(*) FROM history WHERE transform IS NULL AND created_at >= ?1 AND created_at < ?2",
+        let (words, dictations, dictionary_fixes, snippet_fixes) = conn.query_row(
+            "SELECT COALESCE(SUM(words),0), COUNT(*), COALESCE(SUM(fix_dictionary),0), COALESCE(SUM(fix_snippets),0) FROM history WHERE transform IS NULL AND created_at >= ?1 AND created_at < ?2",
             params![from, to],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let (meetings, meeting_ms) = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(duration_ms),0) FROM meetings WHERE started_at >= ?1 AND started_at < ?2",
+        let transforms = conn.query_row(
+            "SELECT COUNT(*) FROM history WHERE transform IS NOT NULL AND created_at >= ?1 AND created_at < ?2",
             params![from, to],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?;
         let mut stmt = conn.prepare(
             "SELECT app, SUM(words) FROM history WHERE transform IS NULL AND app != '' AND created_at >= ?1 AND created_at < ?2 GROUP BY app",
         )?;
         let apps = stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        Ok(DayUsage { words, dictation_ms, dictations, meetings, meeting_ms, apps })
+        Ok(DayUsage { words, dictations, transforms, dictionary_fixes, snippet_fixes, apps })
     }
 
     // ------------------------------------------------------------ diccionario

@@ -1,24 +1,37 @@
-// Aviso de las estadísticas de uso (PRNT-43): sale una vez a quien aún no ha decidido, con «Sí» y «No» al mismo nivel y sin
-// nada marcado. Hasta que decide no se envía nada. Se cambia cuando se quiera en Configuración → Privacidad y datos.
-import { state, setUsageStats } from './api.js';
+// Aviso de las estadísticas de uso (ADR 0002, 28-nov-2026). Vienen encendidas, pero no sale nada hasta que este aviso
+// se ha enseñado y se pulsa «Entendido» (`usage_notice_seen` guarda la versión en `usageNoticeVersion`). Sale una vez,
+// al instalar o al actualizar a la 2.3.4 o más, y no a quien ya las tenía apagadas. Se apagan en Configuración.
+// Lo que dice tiene que ser lo que manda `src-tauri/src/uso.rs` (`payload`), ni más ni menos.
+import { state, invoke, notify } from './api.js';
 import { t, esc, openModal, hasModal } from './util.js';
 
+/** ¿Hay que enseñar el aviso? Interruptor encendido (solo `false` lo apaga) y aviso aún sin ver. */
+export function usageNoticePending(s = state.settings) {
+  return !!s && s.usageStats !== false && !s.usageNoticeVersion;
+}
+
 export function maybeAskUsage({ blocked = false } = {}) {
-  if (blocked || hasModal() || !state.settings || state.settings.usageStats != null) return false;
+  if (blocked || hasModal() || !usageNoticePending()) return false;
+  const li = (s) => `<li>${esc(t(s))}</li>`;
   const m = openModal({
-    title: t('¿Nos ayudas a mejorar Pronto?'),
+    title: t('Pronto envía estadísticas de uso'),
     width: 520, noX: true, noEsc: true, cls: 'uso-modal',
-    body: `<div id="uso-texto"><p>${esc(t('Si aceptas, Pronto enviará a Beltran Labs, una vez al día: el día, la versión, las palabras dictadas, el tiempo de dictado, el número de dictados, el número y los minutos de tus reuniones y el programa donde más has dictado, solo si es uno muy conocido, como Word o Chrome (los demás salen como «otro»). Cada PC se identifica con un código al azar, sin tu nombre ni tu correo.'))}</p>
-      <p><b>${esc(t('Nunca lo que dices o escribes.'))}</b> ${esc(t('Ni tu audio, ni el contenido de tus reuniones, ni los títulos de tus ventanas. No estamos en tus conversaciones.'))}</p>
-      <p>${esc(t('Se guarda 24 meses en nuestro servidor, sin tu IP. Puedes cambiarlo cuando quieras en Configuración → Privacidad y datos. Más detalle en pronto.beltranlabs.com/privacidad.'))}</p></div>`,
-    footer: `<button class="btn btn-secondary" data-uso="no">${esc(t('No, gracias'))}</button><button class="btn btn-secondary" data-uso="si">${esc(t('Sí, acepto'))}</button>`,
+    body: `<div id="uso-texto"><p>${esc(t('Para saber cuánta gente usa Pronto y qué funciones le sirven, Pronto manda a Beltran Labs estas cifras una vez al día:'))}</p>
+      <ul>${li('cuántas palabras y cuántos dictados has hecho;')}${li('qué funciones usas, como la orden por voz, los perfiles o los atajos de texto, y qué motor de voz;')}${li('el programa donde más dictas, solo si es uno muy conocido, como Word o Chrome;')}${li('la versión de Pronto y tu país.')}</ul>
+      <p><b>${esc(t('Nunca lo que dices o escribes.'))}</b> ${esc(t('Ni tu voz ni tus textos. Cada día va con un código al azar distinto, sin tu nombre, y no guardamos tu IP.'))}</p>
+      <p>${esc(t('Puedes apagarlas cuando quieras en Configuración, con un clic.'))}</p></div>`,
+    footer: `<button class="btn btn-primary" data-uso="ok">${esc(t('Entendido'))}</button>`,
   });
   m.modal.setAttribute('aria-describedby', 'uso-texto');
   m.el.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-uso]');
-    if (!b) return;
+    if (!e.target.closest('[data-uso]')) return;
     m.close();
-    try { await setUsageStats(b.dataset.uso === 'si'); } catch (_) { /* ya avisado; se vuelve a preguntar al abrir */ }
+    try {
+      await invoke('usage_notice_seen');
+      const fresh = await invoke('get_settings').catch(() => null);
+      state.settings = { ...state.settings, usageNoticeVersion: fresh?.usageNoticeVersion || 'visto' };
+      notify('settings');
+    } catch (_) { /* sin guardar: se vuelve a enseñar al abrir, y hasta entonces no sale nada */ }
   });
   return true;
 }

@@ -20,7 +20,7 @@ const MODULOS_DE_RED = {
   'src-tauri/src/aisetup.rs': 'instalador de Ollama (ollama.com) y Ollama local',
   'src-tauri/src/modeldl.rs': 'modelos de voz (huggingface.co)',
   'src-tauri/src/updater.rs': 'actualizador (api.github.com + releases)',
-  'src-tauri/src/uso.rs': 'estadísticas de uso voluntarias (stats.beltranlabs.com)',
+  'src-tauri/src/uso.rs': 'estadísticas de uso, apagables (stats.beltranlabs.com, ADR 0002)',
 };
 
 // Cadenas con forma de dominio que NO son red (revisadas a mano; cada una con su motivo).
@@ -131,9 +131,42 @@ test('01 privacidad: Ollama en loopback por defecto y el actualizador solo baja 
   const r = cargoTest('nsn_privacidad');
   exigirCargoVerde(assert, r, 'nsn_privacidad');
   // Las estadísticas de uso son la única excepción de la regla: si desaparece una de estas pruebas, rojo.
-  for (const n of ['solo_sale_la_lista_cerrada', 'programa_principal_solo_de_la_lista', 'sin_si_no_hay_codigo_ni_envio', 'lo_anterior_al_si_no_sale_ni_el_mismo_dia', 'retirar_borra_el_codigo_y_volver_da_otro', 'un_no_con_codigo_viejo_y_un_si_sin_codigo_se_arreglan_al_arrancar', 'las_copias_no_guardan_el_codigo', 'retirar_a_mitad_de_lote_corta_lo_que_falta', 'retirar_con_un_envio_en_vuelo_no_deja_restos', 'una_redireccion_no_se_sigue']) {
+  for (const n of ['solo_sale_la_lista_cerrada', 'programa_principal_solo_de_la_lista', 'codigo_nuevo_cada_dia', 'pais_dos_letras_sin_red', 'encendidas_de_entrada_pero_nada_antes_del_aviso', 'nada_con_el_interruptor_apagado', 'lo_anterior_al_aviso_no_sale_ni_el_mismo_dia', 'marca_danada_vuelve_a_hoy', 'las_copias_no_guardan_la_marca', 'apagar_a_mitad_de_lote_corta_lo_que_falta', 'apagar_con_un_envio_en_vuelo_no_deja_restos', 'una_redireccion_no_se_sigue']) {
     assert.match(r.salida, new RegExp(`nsn_privacidad_uso_${n} \\.\\.\\. ok`), `falta la prueba de estadísticas «${n}»`);
   }
+});
+
+// Excepción de la regla 1 (ADR 0002, 28-nov-2026): 0 estadísticas antes del aviso o con el interruptor apagado; 0 campos
+// fuera de la lista cerrada; 0 identificadores fijos. Lo que hace el código lo prueban los `nsn_privacidad_uso_*` de
+// arriba; esto comprueba que el código de producción sigue montado así (si alguien lo cambia, rojo aquí aunque cambie su prueba).
+test('01 privacidad: estadísticas solo tras el aviso y con el interruptor encendido, lista cerrada y sin código fijo', () => {
+  const uso = rustDeProduccion().find((f) => f.fichero === 'src-tauri/src/uso.rs')?.texto;
+  assert.ok(uso, 'no está src-tauri/src/uso.rs');
+  const cuerpo = (fn) => { const i = uso.indexOf(`fn ${fn}(`); assert.ok(i >= 0, `falta \`${fn}\``); return uso.slice(i, uso.indexOf('\n}\n', i)); };
+  // Permiso: interruptor (solo `Some(false)` apaga) Y aviso visto; se mira antes de empezar y antes de cada envío.
+  assert.match(cuerpo('allowed'), /switched_on\(s\) && notice_seen\(s\)/);
+  assert.match(cuerpo('switched_on'), /s\.usage_stats != Some\(false\)/);
+  const enviar = cuerpo('send_pending');
+  assert.match(enviar, /^[^{]*\{\s*if !allowed\(\) \{\s*return Ok\(0\);/, '`send_pending` no mira el permiso lo primero');
+  assert.match(enviar, /for \(day, usage\) in reports \{\s*if !allowed\(\) \{/, '`send_pending` no vuelve a mirar el permiso antes de cada envío');
+  assert.equal(uso.match(/(?<![.\w])post\(/g)?.length, 2, 'un solo envío (la definición de `post` y su llamada en `send_pending`)');
+  assert.match(cuerpo('spawn_background'), /allowed\(&st\.settings\.read\(\)\)/, 'el hilo no mira el interruptor y el aviso de los ajustes vivos');
+  // Lista cerrada: estos campos y ni uno más (cambiarla es cambiar la regla 1: README, aviso y CLAUDE.md a la vez).
+  const pl = cuerpo('payload');
+  const claves = (desde, hasta) => [...pl.slice(pl.indexOf(desde), hasta ? pl.indexOf(hasta) : undefined).matchAll(/^\s*"([a-z_]+)":/gm)].map((m) => m[1]);
+  assert.deepEqual(claves('"payload": {', '"data": {').sort(), ['hostname', 'id', 'ip', 'name', 'payload', 'timestamp', 'url', 'website']);
+  assert.deepEqual(claves('"data": {', '"funciones": {').sort(), ['app_principal', 'data', 'dia', 'dictados', 'motor', 'pais', 'palabras', 'version']);
+  assert.deepEqual(claves('"funciones": {').sort(), ['atajos_texto', 'contexto_pantalla', 'diccionario', 'estilo_por_app', 'funciones', 'orden_por_voz', 'perfiles', 'pulido_ia', 'transforms']);
+  assert.match(pl, /"ip": NO_LOCATION_IP,/);
+  assert.match(uso, /const NO_LOCATION_IP: &str = "127\.0\.0\.1";/);
+  // 0 identificadores fijos: el `id` es un código al azar nuevo por envío, del generador del sistema, que no se guarda.
+  assert.match(pl, /"id": code,/);
+  assert.match(enviar, /let code = daily_code\(\)/);
+  assert.doesNotMatch(cuerpo('daily_code'), /db|meta|settings|env|hostname|name/i, '`daily_code` solo puede salir del azar del sistema');
+  const todo = rustDeProduccion();
+  const fijos = todo.filter(({ texto }) => /write_meta\([^)]*"uso_id"|INSERT[^"]*'uso_id'|fn usage_id\b|commands::usage_id\b/.test(texto)).map(({ fichero }) => fichero);
+  assert.deepEqual(fijos, [], `se guarda o se enseña un código fijo de estadísticas en: ${fijos.join(', ')}`);
+  assert.match(todo.find((f) => f.fichero === 'src-tauri/src/db.rs').texto, /DELETE FROM meta WHERE key = 'uso_id'/, 'el UUID fijo de antes de la 2.3.4 tiene que borrarse');
 });
 
 // Decisión de Txonso (23-oct-2026): Ollama solo en este PC. Una URL que no sea de este PC (loopback) es un error

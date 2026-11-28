@@ -1,17 +1,23 @@
-//! Estadísticas de uso voluntarias (PRNT-43, decisión de Txonso, 31-oct-2026; regla 1 de CLAUDE.md).
+//! Estadísticas de uso (PRNT-43; ADR 0002, 28-nov-2026; regla 1 de CLAUDE.md).
 //!
-//! Solo con un «sí» expreso (`Settings::usage_stats == Some(true)`), un hilo de fondo manda a Umami, una
-//! vez al día, las cifras de los días ya terminados. Reglas:
-//! - Lista cerrada: `payload` es el ÚNICO sitio donde se escribe lo que sale, y solo lleva recuentos,
-//!   el día, la versión y el programa principal del día, y este solo si es uno muy conocido de
-//!   `known_app`: cualquier otro sale como `otro`. Nunca voz, texto, títulos de ventana ni rutas.
-//! - El código de instalación es aleatorio, nace al aceptar y se borra al retirar el permiso.
-//! - Lo anterior al «sí» no se envía nunca: el primer día que cuenta es el siguiente a aceptar.
-//! - Umami no recibe datos para situar a nadie: el campo `ip` lleva loopback para que no calcule país,
-//!   y la marca de tiempo es el mediodía del día contado, no la hora a la que se encendió el PC.
+//! Encendidas de entrada: `Settings::usage_stats` `None` o `Some(true)` = encendidas, `Some(false)` =
+//! apagadas (el interruptor de Configuración). Pero nada sale hasta que la persona ha visto el aviso y
+//! ha pulsado «Entendido» (`usage_notice_version` ≥ `NOTICE_SINCE`). Con las dos cosas, un hilo de fondo
+//! manda a Umami, una vez al día, las cifras de los días ya terminados. Reglas:
+//! - Lista cerrada: `payload` es el ÚNICO sitio donde se escribe lo que sale: el día, la versión, el
+//!   país (2 letras, de la región del sistema, sin red), palabras, dictados, el programa principal solo
+//!   si es uno muy conocido de `known_app` (si no, `otro`), el motor de voz (`engine`) y qué funciones
+//!   de la lista cerrada `Features` se usan (sí/no). Nunca voz, texto, títulos de ventana ni rutas.
+//! - Sin identificador fijo: cada envío lleva un código al azar nuevo (`daily_code`), del generador del
+//!   sistema. No se guarda ni sale del anterior ni del equipo. El UUID fijo de antes (`uso_id`) se borra.
+//! - Lo anterior al aviso (o a encender el interruptor) no se envía nunca: el primer día que cuenta es
+//!   el siguiente (`Db::usage_sync`).
+//! - Umami no recibe datos para situar a nadie: el campo `ip` lleva loopback para que no calcule el país
+//!   por la IP, y la marca de tiempo es el mediodía del día contado, no la hora a la que se encendió el PC.
 //! - Si falla la red no pasa nada: el día sigue pendiente y se reintenta en la hora siguiente.
 
 use crate::db::{Db, DayUsage};
+use crate::models::Settings;
 use crate::state::AppState;
 use chrono::{Duration as Days, Local, NaiveDate};
 use serde_json::{json, Value};
@@ -28,6 +34,180 @@ const NO_LOCATION_IP: &str = "127.0.0.1";
 const MAX_BACKLOG_DAYS: i64 = 7;
 const FIRST_DELAY: Duration = Duration::from_secs(90);
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
+/// Primera versión con este aviso. Si un día cambia lo que se manda, se sube y el aviso vuelve a salir.
+pub const NOTICE_SINCE: (u32, u32, u32) = (2, 3, 4);
+/// País que no se sabe (código ISO reservado para «desconocido»).
+const NO_COUNTRY: &str = "ZZ";
+
+// ------------------------------------------------------------ permiso: interruptor + aviso
+
+fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.trim().split('.').map(|p| p.parse::<u32>().ok());
+    let v = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(v)
+}
+
+/// El interruptor de Configuración: solo un `Some(false)` las apaga.
+pub fn switched_on(s: &Settings) -> bool {
+    s.usage_stats != Some(false)
+}
+
+/// ¿Se ha visto ya el aviso de esta tanda (desde `NOTICE_SINCE`)?
+pub fn notice_seen(s: &Settings) -> bool {
+    s.usage_notice_version.as_deref().and_then(parse_version).is_some_and(|v| v >= NOTICE_SINCE)
+}
+
+/// Se puede enviar: interruptor encendido y aviso visto. Sin las dos cosas no sale nada.
+pub fn allowed(s: &Settings) -> bool {
+    switched_on(s) && notice_seen(s)
+}
+
+/// Lo que se guarda en `usage_notice_version` al pulsar «Entendido»: la versión que corre, y nunca
+/// menos que `NOTICE_SINCE` (una compilación de antes de subir la versión no dejaría el aviso visto).
+pub fn notice_stamp() -> String {
+    let (a, b, c) = parse_version(crate::updater::CARGO_VERSION).unwrap_or_default().max(NOTICE_SINCE);
+    format!("{a}.{b}.{c}")
+}
+
+/// Al arrancar: un aviso visto de una tanda anterior cuenta como no visto (así la interfaz, que solo
+/// mira si hay versión, y este módulo dicen lo mismo). Devuelve si ha cambiado algo.
+pub fn forget_old_notice(s: &mut Settings) -> bool {
+    if s.usage_notice_version.is_some() && !notice_seen(s) {
+        s.usage_notice_version = None;
+        return true;
+    }
+    false
+}
+
+// ------------------------------------------------------------ código diario y país
+
+/// 16 bytes del generador del sistema (Windows: `BCryptGenRandom`; Mac: `/dev/urandom`).
+#[cfg(windows)]
+fn random_bytes() -> Option<[u8; 16]> {
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    let mut b = [0u8; 16];
+    // SAFETY: búfer local de 16 bytes; sin algoritmo, con el generador preferido del sistema.
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(b)
+}
+
+#[cfg(not(windows))]
+fn random_bytes() -> Option<[u8; 16]> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok().map(|_| b)
+}
+
+/// Código al azar de un envío (UUID v4). Nuevo cada vez, así que cada día lleva uno distinto: no se
+/// guarda ni se calcula a partir del anterior ni de nada del equipo. Sin azar del sistema, no se envía.
+fn daily_code() -> Option<String> {
+    let mut b = random_bytes()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Some(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+}
+
+/// Dos letras ASCII en mayúsculas, o `ZZ`. Lo que no tenga esa forma (`419`, `ESP`, texto) no sale.
+fn iso2(code: &str) -> String {
+    let c = code.trim();
+    if c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()) {
+        c.to_ascii_uppercase()
+    } else {
+        NO_COUNTRY.into()
+    }
+}
+
+/// Región de un nombre de idioma del sistema: `es-ES`, `es_MX.UTF-8`, `zh-Hans_CN`, `en_US@calendar=x`.
+fn country_from_locale(locale: &str) -> Option<String> {
+    let base = locale.split(['@', '.']).next().unwrap_or("");
+    base.split(['-', '_']).skip(1).find(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic())).map(|p| p.to_ascii_uppercase())
+}
+
+#[cfg(windows)]
+fn reg_string(sub: windows::core::PCWSTR, name: windows::core::PCWSTR) -> Option<String> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 128];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: búfer local; `size` dice su tamaño en bytes y RegGetValueW no escribe más.
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, sub, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) };
+    if r.0 != 0 {
+        return None;
+    }
+    let n = (size as usize / 2).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+}
+
+/// Región del sistema, sin red. Windows: la ubicación de Configuración → Hora e idioma → Región
+/// (`Geo\Name`, lo mismo que lee `GetUserDefaultGeoName`) y, si falta, la del formato regional.
+#[cfg(windows)]
+fn system_region() -> Option<String> {
+    use windows::core::w;
+    reg_string(w!("Control Panel\\International\\Geo"), w!("Name"))
+        .filter(|c| iso2(c) != NO_COUNTRY)
+        .or_else(|| reg_string(w!("Control Panel\\International"), w!("LocaleName")).and_then(|l| country_from_locale(&l)))
+}
+
+/// Mac: la región del idioma del sistema (`es_ES`).
+#[cfg(target_os = "macos")]
+fn system_region() -> Option<String> {
+    country_from_locale(&objc2_foundation::NSLocale::currentLocale().localeIdentifier().to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_region() -> Option<String> {
+    std::env::var("LANG").ok().and_then(|l| country_from_locale(&l))
+}
+
+/// País del equipo en 2 letras (`ES`), o `ZZ` si no se sabe.
+pub fn country() -> String {
+    system_region().map_or_else(|| NO_COUNTRY.into(), |c| iso2(&c))
+}
+
+// ------------------------------------------------------------ funciones usadas (lista cerrada)
+
+/// Funciones de Pronto, lista cerrada: cada una sale como sí/no, nunca con nada que escriba la persona.
+/// Las de los ajustes dicen si están encendidas; transforms, atajos y diccionario, si se usaron ese día.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Features {
+    pub voice_command: bool,
+    pub profiles: bool,
+    pub screen_context: bool,
+    pub style_by_app: bool,
+    pub ai_polish: bool,
+}
+
+/// Lo que sale de los ajustes, tomado al empezar cada tanda de envíos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub country: String,
+    pub engine: &'static str,
+    pub features: Features,
+}
+
+/// Motor de voz, lista cerrada.
+fn engine(name: &str) -> &'static str {
+    match name {
+        "parakeet" => "parakeet",
+        "whisper" => "whisper",
+        _ => "otro",
+    }
+}
+
+impl Snapshot {
+    pub fn from_settings(s: &Settings, country: &str) -> Self {
+        Self {
+            country: iso2(country),
+            engine: engine(&s.asr_engine),
+            features: Features {
+                voice_command: s.voice_command,
+                profiles: !s.profiles.is_empty(),
+                screen_context: s.screen_context,
+                style_by_app: s.style_by_app,
+                ai_polish: s.ai_polish,
+            },
+        }
+    }
+}
 
 /// Programas conocidos. Un nombre de esta lista no dice nada de nadie; uno suelto podría decirlo
 /// (`ClienteGarciaERP.exe`), así que lo que no está aquí sale como `otro`.
@@ -78,12 +258,9 @@ fn pending_days(sent_until: NaiveDate, today: NaiveDate) -> Vec<NaiveDate> {
     first.iter_days().take_while(|d| *d < today).collect()
 }
 
-fn minutes(ms: i64) -> i64 {
-    (ms + 30_000) / 60_000
-}
-
 /// Lo ÚNICO que sale de Pronto en este módulo.
-fn payload(website: &str, id: &str, day: NaiveDate, u: &DayUsage) -> Value {
+fn payload(website: &str, code: &str, day: NaiveDate, u: &DayUsage, snap: &Snapshot) -> Value {
+    let f = snap.features;
     json!({
         "type": "event",
         "payload": {
@@ -91,18 +268,27 @@ fn payload(website: &str, id: &str, day: NaiveDate, u: &DayUsage) -> Value {
             "hostname": HOSTNAME,
             "url": "/app",
             "name": EVENT,
-            "id": id,
+            "id": code,
             "ip": NO_LOCATION_IP,
             "timestamp": day.and_hms_opt(12, 0, 0).map_or(0, |t| t.and_utc().timestamp()),
             "data": {
                 "dia": day.to_string(),
                 "version": crate::updater::CARGO_VERSION,
+                "pais": iso2(&snap.country),
                 "palabras": u.words,
-                "segundos_dictado": u.dictation_ms / 1000,
                 "dictados": u.dictations,
-                "reuniones": u.meetings,
-                "minutos_reunion": minutes(u.meeting_ms),
                 "app_principal": main_app(&u.apps),
+                "motor": snap.engine,
+                "funciones": {
+                    "orden_por_voz": f.voice_command,
+                    "perfiles": f.profiles,
+                    "contexto_pantalla": f.screen_context,
+                    "estilo_por_app": f.style_by_app,
+                    "pulido_ia": f.ai_polish,
+                    "transforms": u.transforms > 0,
+                    "atajos_texto": u.snippet_fixes > 0,
+                    "diccionario": u.dictionary_fixes > 0,
+                },
             },
         },
     })
@@ -131,14 +317,14 @@ fn post(url: &str, body: &Value) -> Result<(), String> {
     }
 }
 
-/// Envía lo pendiente y devuelve cuántos días salieron. `allowed` se vuelve a mirar antes de cada envío:
-/// retirar el permiso corta el lote. Los días sin uso no se envían; si no hubo ninguno con uso, sale uno
-/// a cero para saber que esa instalación sigue viva.
-pub fn send_pending(db: &Db, url: &str, website: &str, today: NaiveDate, allowed: &dyn Fn() -> bool) -> Result<usize, String> {
+/// Envía lo pendiente y devuelve cuántos días salieron. `allowed` (interruptor encendido y aviso visto)
+/// se vuelve a mirar antes de cada envío: apagar corta el lote. Los días sin uso no se envían; si no hubo
+/// ninguno con uso, sale uno a cero para saber que hay una instalación viva (sin saber cuál).
+pub fn send_pending(db: &Db, url: &str, website: &str, today: NaiveDate, snap: &Snapshot, allowed: &dyn Fn() -> bool) -> Result<usize, String> {
     if !allowed() {
         return Ok(0);
     }
-    let Some((id, sent_until)) = db.usage_state().map_err(|e| e.to_string())? else { return Ok(0) };
+    let Some(sent_until) = db.usage_sent_until().map_err(|e| e.to_string())? else { return Ok(0) };
     let days = pending_days(sent_until, today);
     let Some(&last) = days.last() else { return Ok(0) };
     let mut reports = Vec::new();
@@ -156,12 +342,13 @@ pub fn send_pending(db: &Db, url: &str, website: &str, today: NaiveDate, allowed
         if !allowed() {
             return Ok(sent);
         }
-        post(url, &payload(website, &id, day, &usage))?;
-        db.usage_mark_sent(&id, day).map_err(|e| e.to_string())?;
+        let code = daily_code().ok_or("sin azar del sistema")?;
+        post(url, &payload(website, &code, day, &usage, snap))?;
+        db.usage_mark_sent(day).map_err(|e| e.to_string())?;
         sent += 1;
     }
     if allowed() {
-        db.usage_mark_sent(&id, last).map_err(|e| e.to_string())?;
+        db.usage_mark_sent(last).map_err(|e| e.to_string())?;
     }
     Ok(sent)
 }
@@ -174,9 +361,10 @@ pub fn spawn_background(st: Arc<AppState>) {
     let _ = std::thread::Builder::new().name("pronto-uso".into()).spawn(move || {
         std::thread::sleep(FIRST_DELAY);
         loop {
-            let allowed = || st.settings.read().usage_stats == Some(true);
+            let ok = || allowed(&st.settings.read());
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                send_pending(&st.db, ENDPOINT, WEBSITE_ID, Local::now().date_naive(), &allowed)
+                let snap = Snapshot::from_settings(&st.settings.read(), &country());
+                send_pending(&st.db, ENDPOINT, WEBSITE_ID, Local::now().date_naive(), &snap, &ok)
             }));
             if let Ok(Err(e)) = result.as_ref().map(|r| r.as_ref().map(|_| ())) {
                 if e != "sin conexión" {
@@ -192,7 +380,7 @@ pub fn spawn_background(st: Arc<AppState>) {
 mod tests {
     use super::*;
     use crate::db::NewHistory;
-    use crate::models::Fixes;
+    use crate::models::{Fixes, Profile};
     use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -203,6 +391,15 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot::from_settings(&Settings::default(), "ES")
+    }
+
+    /// Ajustes como los deja «Entendido» con el interruptor como venga.
+    fn seen(stats: Option<bool>) -> Settings {
+        Settings { usage_stats: stats, usage_notice_version: Some(notice_stamp()), ..Settings::default() }
     }
 
     /// Servidor local que apunta cada cuerpo recibido y responde `status`.
@@ -240,13 +437,32 @@ mod tests {
     }
 
     fn dictate(db: &Db, text: &str, words: i64, ms: i64, app: &str) {
-        db.add_history(&NewHistory { polished: false, text, raw: text, app, duration_ms: ms, words, fixes: Fixes::default(), transform: None }).unwrap();
+        dictate_with(db, text, words, ms, app, Fixes::default(), None);
+    }
+
+    fn dictate_with(db: &Db, text: &str, words: i64, ms: i64, app: &str, fixes: Fixes, transform: Option<&str>) {
+        db.add_history(&NewHistory { polished: false, text, raw: text, app, duration_ms: ms, words, fixes, transform }).unwrap();
     }
 
     fn set_day(db: &Db, day: NaiveDate) {
-        let c = db.conn.lock();
-        c.execute("UPDATE history SET created_at = ?1 || substr(created_at, 11)", [day.to_string()]).unwrap();
-        c.execute("UPDATE meetings SET started_at = ?1 || substr(started_at, 11)", [day.to_string()]).unwrap();
+        db.conn.lock().execute("UPDATE history SET created_at = ?1 || substr(created_at, 11)", [day.to_string()]).unwrap();
+    }
+
+    fn start(db: &Db, d: NaiveDate) {
+        db.usage_sync(true, d).unwrap();
+    }
+
+    fn body(bodies: &Arc<Mutex<Vec<String>>>, i: usize) -> Value {
+        serde_json::from_str(&bodies.lock().unwrap()[i]).unwrap()
+    }
+
+    fn is_uuid_v4(s: &str) -> bool {
+        let b = s.as_bytes();
+        s.len() == 36
+            && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-')
+            && s.chars().enumerate().all(|(i, c)| [8, 13, 18, 23].contains(&i) || c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            && b[14] == b'4'
+            && matches!(b[19], b'8' | b'9' | b'a' | b'b')
     }
 
     #[test]
@@ -261,27 +477,41 @@ mod tests {
     #[test]
     fn nsn_privacidad_uso_solo_sale_la_lista_cerrada() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
-        dictate(&db, SECRET, 120, 90_000, "secreto-app.exe");
+        start(&db, day("2026-10-31"));
+        dictate_with(&db, SECRET, 120, 90_000, "secreto-app.exe", Fixes { dictionary: 2, snippets: 0, fillers: 1 }, None);
+        dictate_with(&db, SECRET, 5, 1000, "secreto-app.exe", Fixes::default(), Some("secreto-transform"));
         let m = db.create_meeting(SECRET, Some("secreto-reunion")).unwrap();
         db.finish_meeting(m.id, 600_000).unwrap();
         set_day(&db, day("2026-11-01"));
+        let mut s = seen(None);
+        s.profiles = vec![Profile { id: "p1".into(), name: SECRET.into(), text: SECRET.into() }];
+        s.asr_engine = "secreto-motor".into();
+        let snap = Snapshot::from_settings(&s, "es");
         let (url, bodies) = server(200);
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &|| true), Ok(1));
-        let body = bodies.lock().unwrap()[0].clone();
-        assert!(!body.to_lowercase().contains("secreto"), "salió texto del usuario: {body}");
-        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &snap, &|| true), Ok(1));
+        let raw = bodies.lock().unwrap()[0].clone();
+        assert!(!raw.to_lowercase().contains("secreto"), "salió texto del usuario: {raw}");
+        let v = body(&bodies, 0);
         let p = &v["payload"];
         let keys = |o: &Value| o.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
         let want = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
         assert_eq!(keys(&v), want(&["type", "payload"]));
         assert_eq!(keys(p), want(&["website", "hostname", "url", "name", "id", "ip", "timestamp", "data"]));
-        assert_eq!(keys(&p["data"]), want(&["dia", "version", "palabras", "segundos_dictado", "dictados", "reuniones", "minutos_reunion", "app_principal"]));
+        assert_eq!(keys(&p["data"]), want(&["dia", "version", "pais", "palabras", "dictados", "app_principal", "motor", "funciones"]));
+        assert_eq!(
+            keys(&p["data"]["funciones"]),
+            want(&["orden_por_voz", "perfiles", "contexto_pantalla", "estilo_por_app", "pulido_ia", "transforms", "atajos_texto", "diccionario"])
+        );
+        assert!(p["data"]["funciones"].as_object().unwrap().values().all(Value::is_boolean), "las funciones solo dicen sí o no");
         assert_eq!(p["ip"], NO_LOCATION_IP);
         assert_eq!(p["timestamp"], 1793534400, "mediodía del día contado, no la hora del envío");
+        assert!(is_uuid_v4(p["id"].as_str().unwrap()), "código al azar: {}", p["id"]);
         let d = &p["data"];
-        assert_eq!((d["dia"].as_str(), d["palabras"].as_i64(), d["segundos_dictado"].as_i64(), d["dictados"].as_i64(), d["reuniones"].as_i64(), d["minutos_reunion"].as_i64()), (Some("2026-11-01"), Some(120), Some(90), Some(1), Some(1), Some(10)));
+        assert_eq!((d["dia"].as_str(), d["palabras"].as_i64(), d["dictados"].as_i64(), d["pais"].as_str()), (Some("2026-11-01"), Some(120), Some(1), Some("ES")));
         assert_eq!(d["app_principal"], "otro", "un programa fuera de la lista no dice su nombre");
+        assert_eq!(d["motor"], "otro", "un motor fuera de la lista no dice su nombre");
+        let f = &d["funciones"];
+        assert_eq!((f["perfiles"].as_bool(), f["transforms"].as_bool(), f["diccionario"].as_bool(), f["atajos_texto"].as_bool()), (Some(true), Some(true), Some(true), Some(false)));
     }
 
     #[test]
@@ -295,152 +525,233 @@ mod tests {
         for raro in [r"C:\Users\ana\Documents\chrome", "Chrome - Factura García.pdf", "chrome\u{200b}", "ｃｈｒｏｍｅ", "chrome ", "chrome.exe", ""] {
             assert_eq!(known_app(raro), "otro", "{raro:?}");
         }
+        for (motor, sale) in [("parakeet", "parakeet"), ("whisper", "whisper"), ("Whisper", "otro"), ("", "otro"), (r"C:\modelos\mio", "otro")] {
+            assert_eq!(engine(motor), sale, "{motor:?}");
+        }
     }
 
     #[test]
-    fn nsn_privacidad_uso_sin_si_no_hay_codigo_ni_envio() {
+    fn nsn_privacidad_uso_codigo_nuevo_cada_dia() {
+        let codes: BTreeSet<String> = (0..2000).map(|_| daily_code().unwrap()).collect();
+        assert_eq!(codes.len(), 2000, "nunca se repite");
+        assert!(codes.iter().all(|c| is_uuid_v4(c)));
         let db = Db::open_memory().unwrap();
-        dictate(&db, "hola", 1, 1000, "");
+        let fijo = "11111111-2222-4333-8444-555555555555";
+        db.conn.lock().execute("INSERT INTO meta (key, value) VALUES ('uso_id', ?1)", [fijo]).unwrap();
+        start(&db, day("2026-10-31"));
+        assert_eq!(db.conn.lock().query_row("SELECT COUNT(*) FROM meta WHERE key = 'uso_id'", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "el UUID fijo de antes se borra");
+        for (n, d) in [(1, "2026-11-01"), (2, "2026-11-02"), (3, "2026-11-03")] {
+            dictate(&db, "x", n, 1000, "");
+            db.conn.lock().execute("UPDATE history SET created_at = ?1 || substr(created_at, 11) WHERE words = ?2", rusqlite::params![d, n]).unwrap();
+        }
         let (url, bodies) = server(200);
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-12-01"), &|| true), Ok(0), "sin código no se envía aunque el ajuste dijera sí");
-        assert_eq!(db.usage_id().unwrap(), None);
-        db.usage_start(day("2026-10-31")).unwrap();
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &|| false), Ok(0), "permiso retirado");
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-04"), &snap(), &|| true), Ok(3));
+        let ids: Vec<String> = (0..3).map(|i| body(&bodies, i)["payload"]["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 3, "cada día con su código: {ids:?}");
+        assert!(!ids.iter().any(|i| i == fijo), "el código fijo no sale nunca");
+        let equipo: Vec<String> = ["COMPUTERNAME", "USERNAME", "USER", "HOSTNAME"].iter().filter_map(|k| std::env::var(k).ok()).filter(|v| v.len() > 2).map(|v| v.to_lowercase()).collect();
+        for raw in bodies.lock().unwrap().iter() {
+            for e in &equipo {
+                assert!(!raw.to_lowercase().contains(e.as_str()), "sale un dato del equipo ({e}): {raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn nsn_privacidad_uso_pais_dos_letras_sin_red() {
+        for (entra, sale) in [("es", "ES"), ("MX", "MX"), (" fr ", "FR"), ("419", "ZZ"), ("ESP", "ZZ"), ("", "ZZ"), ("Ñ1", "ZZ"), ("é", "ZZ"), ("España", "ZZ")] {
+            assert_eq!(iso2(entra), sale, "{entra:?}");
+        }
+        for (entra, sale) in [
+            ("es-ES", Some("ES")),
+            ("es_MX.UTF-8", Some("MX")),
+            ("zh-Hans_CN", Some("CN")),
+            ("en_US@calendar=gregorian", Some("US")),
+            ("es-419", None),
+            ("en", None),
+            ("", None),
+            ("C.UTF-8", None),
+        ] {
+            assert_eq!(country_from_locale(entra).as_deref(), sale, "{entra:?}");
+        }
+        let c = country();
+        assert!(c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()), "país de este equipo: {c:?}");
+        assert_eq!(Snapshot::from_settings(&Settings::default(), "España").country, "ZZ");
+    }
+
+    #[test]
+    fn nsn_privacidad_uso_encendidas_de_entrada_pero_nada_antes_del_aviso() {
+        let fabrica = Settings::default();
+        assert_eq!(fabrica.usage_stats, None);
+        assert!(switched_on(&fabrica), "de entrada, encendidas (ADR 0002)");
+        assert!(!notice_seen(&fabrica) && !allowed(&fabrica), "sin aviso visto no se puede enviar");
+        assert!(allowed(&seen(None)) && allowed(&seen(Some(true))));
+        for v in ["2.3.3", "1.9.9", "2.3", "2.3.4.1", "2.3.4-beta", "basura", ""] {
+            let s = Settings { usage_notice_version: Some(v.into()), ..Settings::default() };
+            assert!(!allowed(&s), "un aviso de antes de la 2.3.4 no vale: {v:?}");
+        }
+        assert!(parse_version(&notice_stamp()).unwrap() >= NOTICE_SINCE, "«Entendido» deja el aviso visto aunque la versión aún no sea la 2.3.4");
+
+        let db = Db::open_memory().unwrap();
+        dictate(&db, "antes del aviso", 300, 1000, "");
+        set_day(&db, day("2026-11-01"));
+        db.usage_sync(allowed(&fabrica), day("2026-11-02")).unwrap();
+        assert_eq!(db.usage_sent_until().unwrap(), None, "sin aviso no nace la marca");
+        let (url, bodies) = server(200);
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &snap(), &|| allowed(&fabrica)), Ok(0));
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &snap(), &|| true), Ok(0), "sin marca no sale nada aunque se pidiera");
         assert!(bodies.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn nsn_privacidad_uso_lo_anterior_al_si_no_sale_ni_el_mismo_dia() {
+    fn nsn_privacidad_uso_nada_con_el_interruptor_apagado() {
+        let off = seen(Some(false));
+        assert!(!switched_on(&off) && !allowed(&off));
+        let db = Db::open_memory().unwrap();
+        start(&db, day("2026-10-31"));
+        dictate(&db, "con el interruptor apagado", 50, 1000, "");
+        set_day(&db, day("2026-11-01"));
+        let (url, bodies) = server(200);
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &snap(), &|| allowed(&off)), Ok(0));
+        db.usage_sync(allowed(&off), day("2026-11-05")).unwrap();
+        assert_eq!(db.usage_sent_until().unwrap(), None, "apagar borra la marca");
+        db.usage_sync(allowed(&seen(Some(true))), day("2026-11-05")).unwrap();
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-11-05")), "al volver a encender, cuenta desde hoy");
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-06"), &snap(), &|| true), Ok(0), "el día de encender no cuenta");
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-07"), &snap(), &|| true), Ok(1));
+        let v = body(&bodies, 0);
+        assert_eq!((v["payload"]["data"]["dia"].as_str(), v["payload"]["data"]["palabras"].as_i64()), (Some("2026-11-06"), Some(0)), "lo dictado con el interruptor apagado no sale");
+    }
+
+    #[test]
+    fn nsn_privacidad_uso_lo_anterior_al_aviso_no_sale_ni_el_mismo_dia() {
         let db = Db::open_memory().unwrap();
         dictate(&db, "de ayer", 500, 60_000, "");
         set_day(&db, day("2026-10-31"));
         dictate(&db, "de esta mañana", 700, 60_000, "");
         db.conn.lock().execute("UPDATE history SET created_at = '2026-11-01' || substr(created_at, 11) WHERE words = 700", []).unwrap();
-        db.usage_start(day("2026-11-01")).unwrap();
+        start(&db, day("2026-11-01"));
         let (url, bodies) = server(200);
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &|| true), Ok(0), "el día de aceptar no cuenta");
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &snap(), &|| true), Ok(0), "el día del aviso no cuenta");
         assert!(bodies.lock().unwrap().is_empty());
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-03"), &|| true), Ok(1));
-        let v: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-03"), &snap(), &|| true), Ok(1));
+        let v = body(&bodies, 0);
         assert_eq!((v["payload"]["data"]["palabras"].as_i64(), v["payload"]["data"]["dia"].as_str()), (Some(0), Some("2026-11-02")));
+        start(&db, day("2026-11-09"));
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-11-02")), "repetir el permiso no mueve la marca");
     }
 
     #[test]
-    fn nsn_privacidad_uso_retirar_borra_el_codigo_y_volver_da_otro() {
+    fn nsn_privacidad_uso_marca_danada_vuelve_a_hoy() {
         let db = Db::open_memory().unwrap();
-        let hoy = day("2026-11-01");
-        db.usage_sync(None, Some(true), hoy).unwrap();
-        let first = db.usage_id().unwrap().unwrap();
-        db.usage_sync(Some(true), Some(true), day("2026-11-02")).unwrap();
-        assert_eq!(db.usage_id().unwrap().as_deref(), Some(first.as_str()), "repetir el sí no cambia nada");
-        assert_eq!(db.usage_state().unwrap().unwrap().1, hoy);
-        db.usage_sync(Some(true), Some(false), hoy).unwrap();
-        assert_eq!(db.usage_id().unwrap(), None);
-        assert_eq!(db.usage_state().unwrap(), None);
-        db.usage_sync(Some(false), Some(true), hoy).unwrap();
-        assert_ne!(db.usage_id().unwrap().unwrap(), first);
-    }
-
-    #[test]
-    fn nsn_privacidad_uso_un_no_con_codigo_viejo_y_un_si_sin_codigo_se_arreglan_al_arrancar() {
-        let db = Db::open_memory().unwrap();
-        assert_eq!(db.usage_reconcile(Some(true)).unwrap(), None, "sí sin código: se vuelve a preguntar");
-        assert_eq!(db.usage_reconcile(None).unwrap(), None);
-        db.usage_start(day("2026-11-01")).unwrap();
-        assert_eq!(db.usage_reconcile(Some(true)).unwrap(), Some(true), "lo sano no se toca");
-        assert!(db.usage_id().unwrap().is_some());
-        assert_eq!(db.usage_reconcile(Some(false)).unwrap(), Some(false));
-        assert_eq!(db.usage_id().unwrap(), None, "código sin sí: fuera");
-        db.usage_start(day("2026-11-01")).unwrap();
+        start(&db, day("2026-11-01"));
         db.conn.lock().execute("UPDATE meta SET value = 'roto' WHERE key = 'uso_hasta'", []).unwrap();
-        assert_eq!(db.usage_reconcile(Some(true)).unwrap(), None, "fecha dañada: se vuelve a preguntar");
-        assert_eq!(db.usage_id().unwrap(), None);
+        assert_eq!(db.usage_sent_until().unwrap(), None, "dañada: no se envía");
+        start(&db, day("2026-11-07"));
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-11-07")), "y al arrancar cuenta desde hoy, no desde antes");
     }
 
     #[test]
-    fn nsn_privacidad_uso_las_copias_no_guardan_el_codigo() {
+    fn nsn_privacidad_uso_las_copias_no_guardan_la_marca() {
         let dir = std::env::temp_dir().join(format!("pronto-uso-copia-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open_memory().unwrap();
         dictate(&db, "x", 1, 1000, "");
-        db.usage_start(day("2026-11-01")).unwrap();
+        start(&db, day("2026-11-01"));
+        db.conn.lock().execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('uso_id', 'viejo')", []).unwrap();
         let copy = db.daily_backup(&dir, 2).unwrap().unwrap();
         let restored = Db::open_at(&copy).unwrap();
-        assert_eq!(restored.usage_id().unwrap(), None);
-        assert_eq!(restored.usage_reconcile(Some(true)).unwrap(), None, "una copia restaurada no revive el sí");
-        assert!(db.usage_id().unwrap().is_some(), "la base viva no se toca");
+        assert_eq!(restored.usage_sent_until().unwrap(), None);
+        assert_eq!(restored.conn.lock().query_row("SELECT COUNT(*) FROM meta WHERE key LIKE 'uso_%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(db.usage_sent_until().unwrap().is_some(), "la base viva no se toca");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn nsn_privacidad_uso_retirar_con_un_envio_en_vuelo_no_deja_restos() {
+    fn nsn_privacidad_uso_apagar_con_un_envio_en_vuelo_no_deja_restos() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
-        let old = db.usage_id().unwrap().unwrap();
-        db.usage_stop().unwrap();
-        db.usage_start(day("2026-11-05")).unwrap();
-        db.usage_mark_sent(&old, day("2026-11-01")).unwrap();
-        assert_eq!(db.usage_state().unwrap().unwrap().1, day("2026-11-05"), "un envío del código viejo no mueve la fecha nueva");
+        start(&db, day("2026-10-31"));
+        db.usage_sync(false, day("2026-11-05")).unwrap();
+        db.usage_mark_sent(day("2026-11-01")).unwrap();
+        assert_eq!(db.usage_sent_until().unwrap(), None, "un envío que acaba tras apagar no revive la marca");
+        start(&db, day("2026-11-05"));
+        db.usage_mark_sent(day("2026-11-01")).unwrap();
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-11-05")), "ni la mueve hacia atrás (saldrían días de cuando estaba apagado)");
     }
 
     #[test]
     fn nsn_privacidad_uso_no_parece_un_robot_y_lo_descartado_sigue_pendiente() {
         assert!(user_agent().starts_with("Mozilla/5.0 (Windows NT 10.0;"), "Umami tira sin avisar los `Nombre/1.2.3`");
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
+        start(&db, day("2026-10-31"));
         let (url, _) = server_with(200, "", "{\"beep\":\"boop\"}");
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &|| true), Err("descartado por Umami".into()));
-        assert_eq!(db.usage_state().unwrap().unwrap().1, day("2026-10-31"));
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &snap(), &|| true), Err("descartado por Umami".into()));
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-10-31")));
     }
 
     #[test]
-    fn nsn_privacidad_uso_retirar_a_mitad_de_lote_corta_lo_que_falta() {
+    fn nsn_privacidad_uso_apagar_a_mitad_de_lote_corta_lo_que_falta() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
+        start(&db, day("2026-10-31"));
         for (n, d) in [(1, "2026-11-01"), (2, "2026-11-02")] {
             dictate(&db, "x", n, 1000, "");
             db.conn.lock().execute("UPDATE history SET created_at = ?1 || substr(created_at, 11) WHERE words = ?2", rusqlite::params![d, n]).unwrap();
         }
         let (url, bodies) = server(200);
         let calls = Mutex::new(0);
-        let allowed = || { let mut c = calls.lock().unwrap(); *c += 1; *c <= 2 };
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-03"), &allowed), Ok(1));
+        let allowed = || {
+            let mut c = calls.lock().unwrap();
+            *c += 1;
+            *c <= 2
+        };
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-03"), &snap(), &allowed), Ok(1));
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn olvida_avisos_de_antes_de_la_tanda() {
+        let mut s = Settings { usage_notice_version: Some("2.3.3".into()), ..Settings::default() };
+        assert!(forget_old_notice(&mut s));
+        assert_eq!(s.usage_notice_version, None);
+        assert!(!forget_old_notice(&mut s), "sin aviso no hay nada que olvidar");
+        let mut s = seen(None);
+        assert!(!forget_old_notice(&mut s), "el de esta tanda se queda");
+        assert!(notice_seen(&s));
     }
 
     #[test]
     fn un_fallo_deja_el_dia_pendiente_y_no_se_repite_lo_enviado() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
+        start(&db, day("2026-10-31"));
         dictate(&db, "x", 3, 1000, "");
         set_day(&db, day("2026-11-01"));
         let (bad, _) = server(500);
-        assert_eq!(send_pending(&db, &bad, WEB, day("2026-11-02"), &|| true), Err("respuesta 500".into()));
+        assert_eq!(send_pending(&db, &bad, WEB, day("2026-11-02"), &snap(), &|| true), Err("respuesta 500".into()));
         let (good, bodies) = server(200);
-        assert_eq!(send_pending(&db, &good, WEB, day("2026-11-02"), &|| true), Ok(1));
-        assert_eq!(send_pending(&db, &good, WEB, day("2026-11-02"), &|| true), Ok(0));
+        assert_eq!(send_pending(&db, &good, WEB, day("2026-11-02"), &snap(), &|| true), Ok(1));
+        assert_eq!(send_pending(&db, &good, WEB, day("2026-11-02"), &snap(), &|| true), Ok(0));
         assert_eq!(bodies.lock().unwrap().len(), 1);
-        assert_eq!(send_pending(&db, "http://127.0.0.1:9/api/send", WEB, day("2026-11-03"), &|| true), Err("sin conexión".into()));
+        assert_eq!(send_pending(&db, "http://127.0.0.1:9/api/send", WEB, day("2026-11-03"), &snap(), &|| true), Err("sin conexión".into()));
     }
 
     #[test]
     fn varios_dias_sin_uso_salen_en_un_solo_envio_a_cero() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
+        start(&db, day("2026-10-31"));
         let (url, bodies) = server(200);
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &|| true), Ok(1));
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-05"), &snap(), &|| true), Ok(1));
         assert_eq!(bodies.lock().unwrap().len(), 1);
-        assert_eq!(db.usage_state().unwrap().unwrap().1, day("2026-11-04"));
+        assert_eq!(db.usage_sent_until().unwrap(), Some(day("2026-11-04")));
     }
 
     #[test]
     fn nsn_privacidad_uso_una_redireccion_no_se_sigue() {
         let db = Db::open_memory().unwrap();
-        db.usage_start(day("2026-10-31")).unwrap();
+        start(&db, day("2026-10-31"));
         let (other, reached) = server(200);
         let (url, _) = server_with(302, &format!("Location: {other}\r\n"), "");
-        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &|| true), Err("respuesta 302".into()));
+        assert_eq!(send_pending(&db, &url, WEB, day("2026-11-02"), &snap(), &|| true), Err("respuesta 302".into()));
         assert!(reached.lock().unwrap().is_empty(), "las cifras solo van al destino escrito en el código");
     }
 }

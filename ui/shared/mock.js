@@ -138,7 +138,8 @@ let settings = {
   ollamaUrl: 'http://localhost:11434', ollamaModel: 'qwen3:1.7b', keepAudioDays: 14,
   theme: qs.get('theme') === 'light' ? 'light' : 'dark', flowBarHiddenUntil: null,
   flowBarMonitor: qs.get('pinned') ? `\\\\.\\DISPLAY${qs.get('pinned')}` : null, flowBarMonitorRect: null,
-  autoUpdate: true, usageStats: qs.has('uso') ? null : false,
+  // Estadísticas (ADR 0002): encendidas de entrada (`null`); `?uso` = aviso aún sin ver, `?uso=off` = ya apagadas.
+  autoUpdate: true, usageStats: qs.get('uso') === 'off' ? false : null, usageNoticeVersion: qs.has('uso') ? null : '2.3.4',
   hotkeyMeeting: hk({ win: true, alt: true, key: 'M' }), meetingAuto: qs.get('auto') === 'ask' ? 'ask' : 'auto', meetingAutoConfirmed: false, meetingKeepAudio: false,
   aiPolish: qs.get('polish') === 'on', aiPolishModel: 'qwen3:1.7b', aiPolishTimeoutMs: 6000,
 };
@@ -812,11 +813,11 @@ const commands = {
   // Como el backend (commands.rs): Ollama solo en este PC (decisión de Txonso, 23-oct-2026), una dirección de otro equipo se rechaza y no se guarda.
   save_settings: ({ settings: s }) => {
     if (s.ollamaUrl !== settings.ollamaUrl && !ollamaUrlIsLocal(s.ollamaUrl)) throw 'Pronto solo usa Ollama en este PC (localhost o 127.0.0.1). La dirección «' + String(s.ollamaUrl || '').trim().slice(0, 80) + '» no es de este equipo y tus dictados y reuniones tendrían que salir del PC para llegar a ella.';
-    settings = { ...settings, ...clone(s), usageStats: settings.usageStats }; emit('settings://changed', settings);
+    settings = { ...settings, ...clone(s), usageStats: settings.usageStats, usageNoticeVersion: settings.usageNoticeVersion }; emit('settings://changed', settings);
   },
   set_usage_stats: ({ enabled }) => { settings = { ...settings, usageStats: enabled }; emit('settings://changed', settings); },
   open_error_log: () => {},
-  usage_id: () => (settings.usageStats === true ? 'b7f3c9d2-4e1a-4c8b-9f60-2d1e7a5c3b10' : null),
+  usage_notice_seen: () => { settings = { ...settings, usageNoticeVersion: '2.3.4' }; emit('settings://changed', settings); },
   // Mac (?mac simula el Mac; ?mac=ok, con todos los permisos dados). En Windows no hay permisos.
   platform_info: () => {
     const q = new URLSearchParams(location.search);

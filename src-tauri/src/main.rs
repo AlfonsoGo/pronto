@@ -127,13 +127,13 @@ fn fix_stored_settings(db: &Db, settings: &mut models::Settings) -> Option<Strin
             changed = true;
         }
     }
-    match db.usage_reconcile(settings.usage_stats) {
-        Ok(fixed) if fixed != settings.usage_stats => {
-            settings.usage_stats = fixed;
-            changed = true;
-        }
-        Ok(_) => {}
-        Err(e) => errlog::error("main", format!("estadísticas de uso: {e}")),
+    // Estadísticas de uso: un aviso de otra tanda no vale, y la marca de envío (con el UUID fijo de
+    // antes, que se borra) se pone al día con el interruptor y el aviso.
+    if uso::forget_old_notice(settings) {
+        changed = true;
+    }
+    if let Err(e) = db.usage_sync(uso::allowed(settings), chrono::Local::now().date_naive()) {
+        errlog::error("main", format!("estadísticas de uso: {e}"));
     }
     if changed {
         if let Err(e) = db.save_settings(settings) {
@@ -168,7 +168,7 @@ fn main() {
             commands::get_settings,
             commands::save_settings,
             commands::set_usage_stats,
-            commands::usage_id,
+            commands::usage_notice_seen,
             commands::list_mics,
             commands::get_stats,
             commands::list_history,
