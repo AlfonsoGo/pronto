@@ -119,6 +119,7 @@
 
   // ── Estado ────────────────────────────────────────────────────────────────
   let ui = 'idle';              // estado del dictado que pinta la barra
+  let orden = false;            // «polishing» de una Orden por voz (kind 'orden'), no de un Transform
   let hover = false;
   let lento = false, lentoTimer = 0;
   const LENTO_MS = 900;
@@ -210,8 +211,8 @@
     hot.dataset.hidden = hidden ? 'true' : 'false';
     hot.dataset.upd = updPending() && isRest() ? 'true' : 'false';
     satUpdate.hidden = !updPending();
-    labelEl.textContent = LABELS[k] || '';
-    pill.setAttribute('aria-label', (hot.dataset.upd === 'true' ? updTxt().ready(updVersion()) : ARIA[k] || 'Dictar') + (settings && settings.aiPolish ? ' · pulido con IA activado' : ''));
+    labelEl.textContent = (k === 'polishing' && orden ? 'Orden' : LABELS[k]) || '';
+    pill.setAttribute('aria-label', (hot.dataset.upd === 'true' ? updTxt().ready(updVersion()) : (k === 'polishing' && orden ? 'Haciendo la orden por voz' : ARIA[k]) || 'Dictar') + (settings && settings.aiPolish ? ' · pulido con IA activado' : ''));
     wavesEl.classList.toggle('live', live());
     btnStop.dataset.tip = k === 'meeting' ? 'Detener el Meet' : 'Finalizar y pegar';
     btnStop.setAttribute('aria-label', btnStop.dataset.tip);
@@ -276,6 +277,7 @@
     // Un dictado nuevo empieza sin texto (pasar de «mantener» a manos libres no lo borra).
     if ((VIVO_GRABANDO.has(st) && !VIVO_GRABANDO.has(ui)) || VIVO_FIN.has(st)) vivo = { fixed: '', partial: '' };
     ui = st;
+    orden = st === 'polishing' && p.kind === 'orden';
     // Si el final tarda más de LENTO_MS (PC cargado, audio largo), la píldora lo dice con letras (BELTR-PRT-30:
     // Txonso soltaba y no sabía si seguía procesando).
     clearTimeout(lentoTimer);
@@ -291,7 +293,7 @@
     if (AUTO_BACK[st] && !HOLD) backTimer = setTimeout(() => { ui = 'idle'; render(); }, AUTO_BACK[st]);
     if (st === 'error' && !HOLD) backTimer = setTimeout(() => { ui = 'idle'; render(); }, CARD_MS);
     const msg = { listening: 'Escuchando', handsfree: 'Manos libres: pulsa el atajo para finalizar y pegar',
-      processing: 'Transcribiendo', polishing: 'Puliendo el texto', polished: 'Listo, texto pulido',
+      processing: 'Transcribiendo', polishing: orden ? 'Haciendo la orden por voz' : 'Puliendo el texto', polished: 'Listo, texto pulido',
       done: 'Texto pegado', cancelled: 'Cancelado', error: (p.message || 'Error de dictado'),
       preview: previewAnnouncement() }[st];
     announce(msg || '');
@@ -312,6 +314,7 @@
       case 'ollama': return mk('Polish no está disponible', msg);
       case 'ia': return mk('No se pegó la respuesta de la IA', msg);   // guarda de la regla 7 (Transforms)
       case 'select': return mk('Selecciona texto primero', msg);
+      case 'orden': return mk('No se hizo la orden', msg);             // Orden por voz: nada se pegó
       default: return mk(msg || 'Algo salió mal', '');
     }
   }
@@ -768,6 +771,8 @@
     mk('d-notices', 'Error: vacío', () => send('error', { kind: 'empty', message: 'No se ha oído nada' }));
     mk('d-notices', 'Error: sin micro', () => send('error', { kind: 'nomic', message: 'Conecta un micrófono o elige otro en Configuración.' }));
     mk('d-notices', 'Error: pegar', () => send('error', { kind: 'paste', message: 'Haz clic en un cuadro de texto y pulsa Ctrl + V para pegar.' }));
+    mk('d-notices', 'Error: orden', () => send('error', { kind: 'orden', message: 'Ollama no respondió; tu texto sigue igual' }));
+    mk('d-states', 'orden por voz', () => send('polishing', { kind: 'orden' }));
     const sendM = (state, extra) => {
       if (state === 'recording') { mockMeeting.active = true; mockMeeting.start = Date.now() - (extra && extra.elapsedMs || 0); }
       else if (state !== 'recording') mockMeeting.active = false;
