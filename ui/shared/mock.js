@@ -838,6 +838,7 @@ const commands = {
   app_info: () => ({ version: '2.3.1', test: new URLSearchParams(location.search).has('pruebas') }),
   list_mics: () => ['Micrófono (Realtek High Definition Audio)', 'Auriculares (Jabra Evolve2 65)', 'Entrada de línea (USB Audio Device)'],
   get_stats: () => stats(),
+  has_saved_meetings: () => meetings.length > 0,
   list_history: ({ query, limit = 50, offset = 0 }) => {
     const q = normHist(query);
     const all = q ? history.filter((h) => h.text.toLowerCase().includes(q) || h.app.toLowerCase().includes(q)) : history;

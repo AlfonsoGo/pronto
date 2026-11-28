@@ -11,6 +11,34 @@ export const WEB = 'pronto.beltranlabs.com';
 
 export const RELEASES = [
   {
+    version: '2.3.4', month: '2026-11',
+    es: { title: 'Números en cifras y órdenes por voz', intro: 'Pronto escribe mejor, entiende órdenes sobre lo que seleccionas y el panel queda más simple: 6 páginas.' },
+    en: { title: 'Numbers as digits and voice commands', intro: 'Pronto writes better, understands commands on what you select, and the panel is simpler: 6 pages.' },
+    highlights: [
+      { icon: 'mic',
+        probar: { page: 'home', hint: { es: 'Di «somos veintidós y cuesta mil doscientos euros».', en: 'Say “somos veintidós y cuesta mil doscientos euros”.' } },
+        es: { t: 'Números en cifras', d: 'Cuando dices un número, Pronto lo escribe con cifras: «veintidós» sale «22» y «doce mil quinientos», «12.500». «Un» y «una» se quedan en letra.', breve: 'los números dichos salen en cifras' },
+        en: { t: 'Numbers as digits', d: 'When you say a number, Pronto writes it with digits: “veintidós” becomes “22” and “doce mil quinientos”, “12.500”. “Un” and “una” stay as words.', breve: 'spoken numbers come out as digits' } },
+      { icon: 'sparkles',
+        probar: { page: 'transforms', hint: { es: 'Selecciona un texto, mantén el atajo de dictar y di «más formal». Pulsa Enter para pegarlo.', en: 'Select some text, hold the dictation shortcut and say “more formal”. Press Enter to paste it.' } },
+        es: { t: 'Órdenes por voz', d: 'Selecciona un texto, pulsa el atajo de dictar y di qué hacer con él: «más formal», «hazlo una lista». Pronto te enseña el resultado y solo lo pega si pulsas Enter.', breve: 'selecciona un texto y di qué hacer con él' },
+        en: { t: 'Voice commands', d: 'Select some text, press the dictation shortcut and say what to do with it: “more formal”, “make it a list”. Pronto shows you the result and only pastes it if you press Enter.', breve: 'select some text and say what to do with it' } },
+      { icon: 'type',
+        probar: { page: 'style', hint: { es: 'Elige Cuidado, Normal o Rápido, o escribe tu propio perfil.', en: 'Choose Careful, Normal or Quick, or write your own profile.' } },
+        es: { t: 'Cómo escribe, más claro', d: 'Tres estilos (Cuidado, Normal y Rápido), uno distinto para el correo y para los chats si quieres, y hasta 5 perfiles escritos por ti, como «tuteo, sin emojis».', breve: '3 estilos y perfiles propios' },
+        en: { t: 'Writing style, clearer', d: 'Three styles (Careful, Normal and Quick), a different one for email and chats if you want, and up to 5 profiles you write yourself, like “informal, no emojis”.', breve: '3 styles and your own profiles' } },
+    ],
+    improved: [
+      { es: 'El panel tiene 6 páginas: Dictado, Mis palabras, Cómo escribe, Órdenes, Novedades y Configuración.', en: 'The panel has 6 pages: Dictation, My words, Writing style, Commands, What’s new and Settings.' },
+      { es: 'Pronto mira el texto junto al cursor para acertar nombres. Lo lee en tu equipo, nunca en contraseñas, y no lo guarda.', en: 'Pronto looks at the text next to the cursor to get names right. It reads it on your computer, never in passwords, and does not keep it.' },
+      { es: 'Las pulsaciones sin voz ya no llenan el historial.', en: 'Presses without speech no longer fill your history.' },
+      { es: 'Las estadísticas de uso vienen encendidas y se apagan en Configuración. Nunca mandan texto ni audio.', en: 'Usage statistics come on and can be turned off in Settings. They never send text or audio.' },
+      { es: 'Pronto para Mac, en beta.', en: 'Pronto for Mac, in beta.' },
+      { es: 'Las reuniones y las notas salen de Pronto. Las que tenías guardadas no se borran.', en: 'Meetings and notes leave Pronto. The ones you had saved are not deleted.' },
+    ],
+    fixed: [],
+  },
+  {
     version: '2.3.3', month: '2026-11',
     es: { title: 'Arreglos' },
     en: { title: 'Fixes' },

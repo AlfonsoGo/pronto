@@ -16,7 +16,7 @@ on:
   # Ramas de trabajo del Mac: cada subida construye el .dmg (GitHub solo deja lanzar a mano
   # los flujos que ya están en la rama principal).
   push:
-    branches: ['claude/mac-*']
+    branches: ['claude/mac-*', 'publicar-*']
   release:
     types: [published]
 

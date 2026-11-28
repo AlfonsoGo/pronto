@@ -226,89 +226,21 @@ where
         .map_err(|e| e.to_string())
 }
 
-// ------------------------------------------------------------------ captura continua (reuniones)
+// ------------------------------------------------------------------ WAV por bloques (pruebas)
 
-/// Qué fuente se abre en una reunión.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SourceKind {
-    /// Micrófono elegido en Ajustes (o el predeterminado).
-    Mic,
-    /// Audio que suena por el dispositivo de salida predeterminado (WASAPI loopback).
-    System,
-}
+// Las reuniones salen en la 2.3.4 (ADR 0001): la captura del audio del sistema se fue con ellas. El
+// escritor y el lector de WAV por bloques solo quedan para las pruebas.
 
-/// Una fuente abierta: el `Stream` (que no es `Send`: hay que mantenerlo vivo en el hilo que lo
-/// creó) y la frecuencia nativa de los trozos mono que llegan por el canal.
-pub struct OpenSource {
-    pub stream: cpal::Stream,
-    pub rate: u32,
-}
-
-/// Abre `kind` y empieza a mandar trozos mono f32 (a la frecuencia nativa) por `tx`.
-///
-/// El loopback sale de abrir como *entrada* el dispositivo de *salida*: cpal activa
-/// `AUDCLNT_STREAMFLAGS_LOOPBACK` solo. Ojo: WASAPI no entrega paquetes mientras no suena nada,
-/// así que un canal en silencio puede pasar segundos sin recibir nada; quien lo consuma debe
-/// tratarlo como silencio.
-pub fn open_source(kind: SourceKind, mic: Option<&str>, tx: Sender<Vec<f32>>) -> Result<OpenSource, String> {
-    let host = cpal::default_host();
-    let (device, config) = match kind {
-        SourceKind::Mic => {
-            let d = pick_device(&host, mic).ok_or("No se encontró ningún micrófono")?;
-            let c = d.default_input_config().map_err(|e| format!("No se pudo abrir el micrófono: {e}"))?;
-            (d, c)
-        }
-        SourceKind::System => {
-            let d = host.default_output_device().ok_or("No hay dispositivo de salida de audio")?;
-            let c = d.default_output_config().map_err(|e| format!("No se pudo leer el formato de la salida: {e}"))?;
-            (d, c)
-        }
-    };
-    let rate = config.sample_rate();
-    let channels = config.channels() as usize;
-    let format = config.sample_format();
-    let cfg = config.config();
-    let stream = match format {
-        SampleFormat::F32 => chunk_stream::<f32>(&device, cfg, channels, tx),
-        SampleFormat::I16 => chunk_stream::<i16>(&device, cfg, channels, tx),
-        SampleFormat::I32 => chunk_stream::<i32>(&device, cfg, channels, tx),
-        SampleFormat::U16 => chunk_stream::<u16>(&device, cfg, channels, tx),
-        SampleFormat::I8 => chunk_stream::<i8>(&device, cfg, channels, tx),
-        SampleFormat::U8 => chunk_stream::<u8>(&device, cfg, channels, tx),
-        other => Err(format!("formato de audio no soportado: {other}")),
-    }?;
-    stream.play().map_err(|e| format!("No se pudo iniciar la captura: {e}"))?;
-    Ok(OpenSource { stream, rate })
-}
-
-fn chunk_stream<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, tx: Sender<Vec<f32>>) -> Result<cpal::Stream, String>
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-{
-    device
-        .build_input_stream(
-            config,
-            move |data: &[T], _| {
-                let chunk: Vec<f32> = data
-                    .chunks(channels.max(1))
-                    .map(|frame| frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / frame.len() as f32)
-                    .collect();
-                let _ = tx.send(chunk);
-            },
-            |e| eprintln!("[audio] error de stream: {e}"),
-            None,
-        )
-        .map_err(|e| e.to_string())
-}
-
+#[cfg(test)]
 /// Cada cuánto audio escrito se reescriben los tamaños de la cabecera (5 s). Si la app se cierra a
 /// medias, el WAV sigue siendo válido y como mucho declara unos segundos de menos (ver `WavReader`).
 const WAV_CHECKPOINT_BYTES: u32 = TARGET_RATE * 2 * 5;
+#[cfg(test)]
 /// El primer volcado llega antes, al primer segundo: si la app o el PC caen pronto, el WAV no se
 /// queda en 0 B (rompedor 22-oct-c, MEDIA 1). La cabecera ya se vuelca al crear el fichero.
 const WAV_FIRST_CHECKPOINT_BYTES: u32 = TARGET_RATE * 2;
 
+#[cfg(test)]
 /// WAV PCM16 mono 16 kHz que se va escribiendo a disco según llega el audio (una reunión de una
 /// hora no cabe cómoda en memoria). La cabecera se pone al día cada 5 s y al cerrar (`finish`).
 pub struct WavStream {
@@ -318,6 +250,7 @@ pub struct WavStream {
     synced: u32,
 }
 
+#[cfg(test)]
 impl WavStream {
     #[cfg(test)]
     pub fn create(path: &std::path::Path) -> std::io::Result<Self> {
@@ -375,6 +308,7 @@ impl WavStream {
     }
 }
 
+#[cfg(test)]
 /// Lector por bloques de los WAV de reunión (PCM16 mono). No se fía del tamaño que declara la
 /// cabecera: el bloque `data` es siempre el último, así que lee hasta el final del fichero. Así
 /// recupera el audio de una reunión cuya app se cerró antes de poner al día la cabecera.
@@ -385,10 +319,12 @@ pub struct WavReader {
     total: u64,
 }
 
+#[cfg(test)]
 /// Mensajes de `WavReader::open` cuando la CABECERA no se puede leer (a diferencia de un WAV
 /// legible pero de otro formato, que sí es un error de verdad).
 const HEADER_UNREADABLE: [&str; 3] = ["no es un WAV", "WAV sin bloque de audio", "WAV sin formato"];
 
+#[cfg(test)]
 impl WavReader {
     /// Como `open`, pero para los WAV que escribe Pronto (reuniones): si la cabecera está a ceros o
     /// ilegible y el fichero tiene datos, la reconstruye con el formato fijo que escribe `WavStream`
@@ -670,19 +606,6 @@ mod tests {
         std::fs::write(&path, &other).unwrap();
         assert!(WavReader::open_recovering(&path).is_err());
         let _ = std::fs::remove_file(&path);
-    }
-
-    /// Abre el loopback del dispositivo de salida 1,5 s y cuenta lo recibido (sin guardar nada).
-    /// `cargo test loopback -- --ignored --nocapture`. Con la salida en silencio puede llegar 0.
-    #[test]
-    #[ignore]
-    fn loopback_se_abre() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let src = open_source(SourceKind::System, None, tx).expect("abrir loopback");
-        std::thread::sleep(Duration::from_millis(1500));
-        drop(src.stream);
-        let total: usize = rx.try_iter().map(|c| c.len()).sum();
-        eprintln!("loopback: {} Hz, {total} muestras en 1,5 s", src.rate);
     }
 
     #[test]

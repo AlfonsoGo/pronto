@@ -247,7 +247,6 @@ const ESTADOS_BARRA = [
   ['aviso largo', async (p) => p.evaluate((m) => window.__fb.emit('dictation://notice', { title: m, body: m, action: 'paste_last' }), LARGO)],
   ['texto en vivo largo', async (p) => p.evaluate((m) => { window.__fb.emit('dictation://state', { state: 'listening' }); window.__fb.emit('dictation://live', { fixed: m + ' ' + m, partial: m }); }, LARGO)],
   ['vista previa larga', async (p) => p.evaluate((m) => { window.__fb.emit('dictation://state', { state: 'preview' }); window.__fb.emit('transform://preview', { text: (m + ' ').repeat(6), name: 'Polish', warning: m }); }, LARGO)],
-  ['reunión', async (p) => p.evaluate(() => window.__fb.emit('meeting://state', { state: 'recording' }))],
   ['transcribiendo (tarda)', async (p) => { await p.evaluate(() => window.__fb.emit('dictation://state', { state: 'processing' })); await p.waitForTimeout(1100); }],
 ];
 

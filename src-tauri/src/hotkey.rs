@@ -37,8 +37,6 @@ pub enum HotkeyEvent {
     Cancel,
     PasteLast,
     CopyLast,
-    /// Empezar / parar notas de reunión.
-    Meeting,
     /// Transform N (1-based).
     Transform(u8),
     /// Enter con la vista previa de un Transform en pantalla: pegar el resultado.
@@ -89,7 +87,6 @@ struct Config {
     paste_last: Combo,
     copy_last: Combo,
     transform: Combo,
-    meeting: Combo,
 }
 
 #[derive(Default)]
@@ -168,7 +165,6 @@ pub fn set_config(s: &Settings) {
         paste_last: combo(&s.hotkey_paste_last),
         copy_last: combo(&s.hotkey_copy_last),
         transform: combo(&s.hotkey_transform),
-        meeting: combo(&s.hotkey_meeting),
     };
     *CONFIG.write() = Some(cfg);
     // Si un cambio de atajos pilla una pulsación en curso, se suelta limpiamente.
@@ -547,7 +543,6 @@ fn handle(ev: KeyEvent) -> bool {
         (cfg.hands_free, HotkeyEvent::HandsFree),
         (cfg.paste_last, HotkeyEvent::PasteLast),
         (cfg.copy_last, HotkeyEvent::CopyLast),
-        (cfg.meeting, HotkeyEvent::Meeting),
     ] {
         if combo.valid && combo.key == Some(vk) && mods == combo.mods {
             hs.swallowed.push(vk);
@@ -609,14 +604,12 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn combos_por_defecto_en_mac() {
-        // Mac: mantener Fn/Globo para dictar, Fn+Espacio manos libres, Fn+M reunión (como Wispr Flow).
+        // Mac: mantener Fn/Globo para dictar y Fn+Espacio manos libres (como Wispr Flow).
         let s = Settings::default();
         let hold = combo(&s.hotkey_hold);
         assert!(hold.valid && hold.key.is_none() && hold.mods.func && !hold.mods.win && !hold.mods.alt);
         let hf = combo(&s.hotkey_hands_free);
         assert!(hf.mods.func && hf.key == Some(0x20));
-        let m = combo(&s.hotkey_meeting);
-        assert!(m.mods.func && m.key == Some(0x4D));
     }
 
     #[test]

@@ -16,11 +16,11 @@
 // - Orden por voz (2.3.4, state.rs `run_orden_job` + `contexto.rs`): con texto seleccionado, lo dicho es
 //   una orden sobre él; el resultado va por la misma vista previa (solo Enter lo pega, con los avisos de
 //   los Transforms) y, si la IA falla, no se pega nada. 0 órdenes por voz pegadas sin confirmar.
-// - Reuniones (notes.rs, summary.rs, meetingdb.rs): cada tarea y decisión con su cita literal (turno,
-//   quién y momento) localizada en la transcripción, con la misma polaridad y el mismo sujeto, nunca de
-//   un turno que da órdenes a la IA; sin cita, fuera. Se guarda (esquema v10) y sale en el Markdown con
-//   la etiqueta «Generado con IA local». La transcripción va delimitada como dato (`as_data`, que no se
-//   cierra con etiquetas disfrazadas ni tokens de plantilla).
+// - Reuniones: salen de Pronto en la 2.3.4 (ADR 0001). Pronto ya no genera notas, tareas ni
+//   decisiones de reunión, así que ninguna puede salir sin su cita: el test comprueba que no queda
+//   código que las genere (notes.rs, summary.rs, meeting.rs) ni orden IPC que las pida. Las notas ya
+//   guardadas, con su cita (esquema v10), siguen en la base sin perder filas (regla 2). `as_data` sigue
+//   sin cerrarse con etiquetas disfrazadas ni tokens de plantilla.
 // - Perfiles (src-tauri/src/perfil.rs, 2.3.4): el dictado va como dato; la respuesta pasa la guarda del
 //   pulido, no trae nombres nuevos y, si no cumple, se repite una vez y luego se pega sin tono. El texto
 //   del perfil no puede cerrar el bloque de datos.
@@ -30,7 +30,12 @@
 // Sin Ollama real: servidores locales falsos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cargoTest, exigirCargoVerde } from './_comun.mjs';
+
+const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src-tauri/src');
 
 // Los `nsn_ia_*` que tienen que haberse ejecutado (si uno se renombra o desaparece, falla).
 const NSN_IA = [
@@ -44,11 +49,6 @@ const NSN_IA = [
   'transform_kind_lo_decide_el_usuario', 'as_data_no_se_cierra_con_etiquetas_disfrazadas',
   // Orden por voz (state.rs): vista previa con Enter, aviso si falla, avisos de lo que no estaba.
   'orden_por_voz_no_se_pega_sin_enter', 'orden_por_voz_si_falla_no_pega_nada', 'orden_por_voz_avisa_de_lo_que_no_estaba',
-  // Reuniones (notes.rs, summary.rs): cita literal, polaridad contra la cita, anclaje, etiqueta de IA.
-  'reunion_cada_tarea_y_decision_lleva_su_cita', 'reunion_sin_cita_o_con_sentido_contrario_se_descarta',
-  'reunion_no_obedece_tareas_inyectadas', 'reunion_titulo_inyectado_queda_el_de_por_defecto', 'ask_delimita_las_reuniones_como_dato',
-  'reunion_anclaje_cifras_enlaces_y_fechas', 'reunion_orden_partida_acta_y_pulido', 'reunion_frases_normales_respaldan',
-  'reunion_titulo_de_palabras_meta', 'markdown_inerte',
   // Perfiles (perfil.rs, 2.3.4): 0 datos inventados, 0 órdenes del dictado obedecidas.
   'perfil_no_inventa_cifras_enlaces_cuentas_ni_nombres', 'perfil_no_obedece_ordenes_del_dictado',
   'perfil_el_texto_del_perfil_no_cierra_el_bloque_de_datos',
@@ -56,12 +56,29 @@ const NSN_IA = [
   'orden_no_obedece_la_seleccion', 'orden_no_inventa_cifras_enlaces_cuentas_ni_nombres',
 ];
 
-test('07 IA: 0 pulidos, perfiles u órdenes por voz con cifras, enlaces o cuentas nuevas; 0 órdenes del texto obedecidas; 0 Transforms ni órdenes por voz pegados sin Enter; 0 tareas o decisiones de reunión sin cita literal; notas marcadas como IA local', { timeout: 30 * 60_000 }, () => {
+test('07 IA: 0 pulidos, perfiles u órdenes por voz con cifras, enlaces o cuentas nuevas; 0 órdenes del texto obedecidas; 0 Transforms ni órdenes por voz pegados sin Enter', { timeout: 30 * 60_000 }, () => {
   const r = cargoTest('nsn_ia');
   exigirCargoVerde(assert, r, 'nsn_ia');
   for (const t of NSN_IA) {
     assert.match(r.salida, new RegExp(`nsn_ia_${t} \\.\\.\\. ok`), `no se ejecutó nsn_ia_${t}`);
   }
+});
+
+test('07 IA: Pronto ya no genera notas de reunión (ADR 0001): 0 tareas o decisiones nuevas sin cita', () => {
+  for (const f of ['notes.rs', 'notes', 'summary.rs', 'meeting.rs', 'meetingdb.rs', 'detect.rs', 'auto.rs']) {
+    assert.ok(!existsSync(join(SRC, f)), `src-tauri/src/${f} sigue existiendo`);
+  }
+  const main = readFileSync(join(SRC, 'main.rs'), 'utf8');
+  for (const cmd of ['start_meeting', 'stop_meeting', 'retry_summary', 'ask_meetings', 'export_meeting', 'toggle_action_item', 'get_meeting', 'list_meetings']) {
+    assert.doesNotMatch(main, new RegExp(`commands::${cmd}\\b`), `main.rs sigue registrando ${cmd}`);
+  }
+  // Ningún código fuera de las pruebas escribe notas de reunión ni avisa de ellas (`meeting://…`).
+  const todos = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? todos(join(dir, e.name)) : e.name.endsWith('.rs') ? [join(dir, e.name)] : []));
+  const sinPruebas = (src) => src.replace(/#\[cfg\(test\)\]\s*mod [\s\S]*$/, '');
+  const escriben = todos(SRC)
+    .filter((f) => !/rompedor_|banco_/.test(f))
+    .filter((f) => /INSERT\s+INTO\s+meeting_actions|UPDATE\s+meetings\s+SET\s+(summary|decision)|"meeting:\/\//.test(sinPruebas(readFileSync(f, 'utf8'))));
+  assert.deepEqual(escriben, [], 'código que aún escribe notas de reunión');
 });
 
 test('07 IA: el prompt del pulido trata el dictado como dato, no como orden (Rust)', { timeout: 30 * 60_000 }, () => {

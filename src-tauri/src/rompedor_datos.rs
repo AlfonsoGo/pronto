@@ -9,7 +9,7 @@
 #![allow(dead_code, unused_imports)]
 
 use crate::db::{Db, NewHistory};
-use crate::models::{Fixes, Segment};
+use crate::models::Fixes;
 use rusqlite::{params, Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -349,9 +349,9 @@ fn rompedor_datos_wal_propio_no_se_aparta() {
         let p = dir.join("pronto2.db");
         let db = Db::open_at(&p).unwrap();
         fill(&db, 10, "g1");
-        let m = db.create_meeting("Reunión g", Some("Teams")).unwrap();
+        let m = crate::db::test_meeting(&db, "Reunión g", "reunión de antes");
         db.conn.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
-        db.conn.lock().execute("INSERT INTO meeting_fts (content, meeting_id, kind) VALUES ('solo fts presupuesto', ?1, 'seg')", params![m.id]).unwrap();
+        db.conn.lock().execute("INSERT INTO meeting_fts (content, meeting_id, kind) VALUES ('solo fts presupuesto', ?1, 'seg')", params![m]).unwrap();
         let vivo = datos_db(&db);
         matar(db);
         let w = std::fs::read(side(&p, "-wal")).unwrap();
@@ -1199,10 +1199,10 @@ fn rompedor_datos_p2_escrituras_propias_sin_meta() {
         let p = dir.join("pronto2.db");
         let db = Db::open_at(&p).unwrap();
         fill(&db, 10, caso);
-        let m = db.create_meeting("Reunión", Some("Teams")).unwrap();
+        let m = crate::db::test_meeting(&db, "Reunión", "reunión de antes");
         for i in 0..3 {
             // tres tandas → tres segmentos FTS (optimize tiene algo que fusionar)
-            db.conn.lock().execute("INSERT INTO meeting_fts (content, meeting_id, kind) VALUES (?1, ?2, 'seg')", params![format!("presupuesto trimestral {i}"), m.id]).unwrap();
+            db.conn.lock().execute("INSERT INTO meeting_fts (content, meeting_id, kind) VALUES (?1, ?2, 'seg')", params![format!("presupuesto trimestral {i}"), m]).unwrap();
         }
         db.conn.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         {
@@ -1586,10 +1586,9 @@ fn rompedor_datos_p2_real_restaurar_copia_de_2_0_2() {
 #[test]
 fn rompedor_datos_p2_cada_escritura_lleva_meta() {
     use crate::models::Transform;
-    use crate::summary::{ParsedAction, ParsedSummary};
     let raiz = tmp("p2-cada-escritura");
     let p = raiz.join("pronto2.db");
-    let (mid, wid) = {
+    let wid = {
         let db = Db::open_at(&p).unwrap();
         fill(&db, 12, "base");
         db.conn.lock().execute("UPDATE history SET created_at = '2020-01-01T00:00:00+01:00' WHERE id <= 3", []).unwrap();
@@ -1597,14 +1596,10 @@ fn rompedor_datos_p2_cada_escritura_lleva_meta() {
         let w = db.add_word("Txonso", None, &["chonso".to_string()]).unwrap();
         db.add_snippet("firma", "Un saludo").unwrap();
         db.save_note(None, "nota").unwrap();
-        let m = db.create_meeting("Reunión", Some("Teams")).unwrap();
-        let seg = |i: i64| Segment { meeting_id: m.id, speaker: "me".into(), start_ms: i * 1000, end_ms: i * 1000 + 900, text: format!("turno {i} presupuesto"), ..Default::default() };
-        db.replace_segments(m.id, &[seg(0), seg(1), seg(2)], false).unwrap();
-        let s = ParsedSummary { summary: "resumen".into(), action_items: vec![ParsedAction { text: "enviar".into(), owner: None, due: None }], ..Default::default() };
-        db.save_summary(m.id, &s).unwrap();
-        (m.id, w.id)
+        // Una reunión guardada de antes de la 2.3.4: Pronto ya no escribe reuniones (ADR 0001).
+        crate::db::test_meeting(&db, "Reunión", "turno 0 presupuesto");
+        w.id
     };
-    let seg = |i: i64| Segment { meeting_id: mid, speaker: "them".into(), start_ms: i * 1000, end_ms: i * 1000 + 900, text: format!("final {i}"), ..Default::default() };
     type Op<'a> = (&'a str, Box<dyn Fn(&Db) -> anyhow::Result<()> + 'a>);
     let ops: Vec<Op> = vec![
         ("add_history", Box::new(|db| db.add_history(&nuevo("uno")).map(|_| ()))),
@@ -1624,16 +1619,7 @@ fn rompedor_datos_p2_cada_escritura_lleva_meta() {
         ("delete_note", Box::new(|db| db.delete_note(1))),
         ("save_transform", Box::new(|db| db.save_transform(&Transform { id: 0, name: "Mío".into(), prompt: "p".into(), builtin: false, hotkey_index: None }).map(|_| ()))),
         ("delete_transform", Box::new(|db| db.delete_transform(3))),
-        ("rename_meeting", Box::new(move |db| db.rename_meeting(mid, "Otra"))),
-        ("toggle_action_item", Box::new(move |db| db.toggle_action_item(mid, 0))),
-        ("extend_duration", Box::new(move |db| db.extend_duration(mid, 99_000))),
-        ("set_polish_done", Box::new(move |db| db.set_polish_done(mid))),
-        ("set_summary_status", Box::new(move |db| db.set_summary_status(mid, "pending"))),
-        ("close_orphan_meetings", Box::new(|db| db.close_orphan_meetings().map(|_| ()))),
-        ("replace_segments", Box::new(move |db| db.replace_segments(mid, &[seg(0), seg(1)], true).map(|_| ()))),
-        ("save_summary", Box::new(move |db| db.save_summary(mid, &ParsedSummary { summary: "otro resumen".into(), ..Default::default() }))),
         ("delete_word", Box::new(move |db| db.delete_word(wid))),
-        ("delete_meeting", Box::new(move |db| db.delete_meeting(mid))),
         ("clear_history", Box::new(|db| db.clear_history())),
     ];
     let mut fallos = Vec::new();

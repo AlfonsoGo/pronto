@@ -165,20 +165,6 @@ button { font: inherit; color: inherit; }
   border-color: rgba(52, 211, 153, .6);
   box-shadow: var(--brillo), 0 0 14px rgba(52, 211, 153, .34), var(--sombra);
 }
-/* reunión: borde verde de 2 px (Wispr: green-500), ondas verdes */
-.pill[data-s="meeting"] {
-  border: 2px solid var(--verde);
-  box-shadow: var(--brillo), 0 0 12px rgba(52, 211, 153, .3), var(--sombra);
-}
-.pill[data-s="meeting"]:hover { background: rgba(26, 24, 34, .95); }
-.pill[data-s="summarizing"] {
-  border-color: rgba(52, 211, 153, .45);
-  box-shadow: var(--brillo), 0 0 10px rgba(52, 211, 153, .18), var(--sombra);
-}
-.pill[data-s="notesdone"] {
-  border-color: rgba(52, 211, 153, .6);
-  box-shadow: var(--brillo), 0 0 14px rgba(52, 211, 153, .34), var(--sombra);
-}
 .pill[data-s="error"] {
   border: 1.5px solid var(--rojo);
   box-shadow: var(--brillo), 0 0 14px rgba(248, 113, 113, .36), var(--sombra);
@@ -211,13 +197,6 @@ button { font: inherit; color: inherit; }
 .pill[data-s="done"]       .ico-check { display: block; }
 .pill[data-s="cancelled"]  .ico-x { display: block; }
 .pill[data-s="cancelled"]  .label { display: block; }
-.pill[data-s="meeting"]    :is(.waves, .btn-stop) { display: flex; }
-.pill[data-s="meeting"]    .row { gap: 10px; padding: 0 4px 0 6px; }
-.pill[data-s="summarizing"] :is(.label, .spinner) { display: flex; }
-.pill[data-s="summarizing"] .row { gap: 10px; padding: 0 12px; }
-.pill[data-s="notesdone"]  .ico-check { display: block; }
-.pill[data-s="notesdone"]  .label { display: block; }
-.pill[data-s="notesdone"]  .row { gap: 6px; }
 .pill[data-s="error"]      .ico-alert { display: block; }
 .pill[data-s="error"]      .label { display: block; }
 
@@ -246,8 +225,6 @@ button { font: inherit; color: inherit; }
 .btn-stop { background: var(--tinta); color: var(--rojo); }
 .btn-stop svg { width: 10px; height: 10px; fill: currentColor; stroke: none; }
 .btn-stop:hover { background: #fff; transform: scale(1.08); }
-.pill[data-s="meeting"] .btn-stop { width: 19px; height: 19px; background: rgba(255, 255, 255, .14); color: var(--tinta); }
-.pill[data-s="meeting"] .btn-stop:hover { background: rgba(255, 255, 255, .28); transform: none; }
 
 /* ── Ondas: 10 barras de 2 px, campana, keyframe «wave» de Wispr ───────────── */
 .waves {
@@ -272,9 +249,6 @@ button { font: inherit; color: inherit; }
   animation: wave 1s ease-in-out infinite;
   animation-delay: calc(var(--i, 0) * .1s);
 }
-.pill[data-s="meeting"] .waves.live { filter: drop-shadow(0 0 4px rgba(52, 211, 153, .75)); }
-.pill[data-s="meeting"] .waves.live .bar { background: color-mix(in srgb, #fff calc(var(--bs, 1) * 100%), var(--verde)); }
-.pill[data-s="meeting"] .waves:not(.live) .bar { background: rgba(52, 211, 153, .55); }
 @keyframes wave {
   0%   { transform: scaleY(calc(var(--audio-scale, 1) * var(--bs, 1) * 1)); }
   20%  { transform: scaleY(calc(var(--audio-scale, 1) * var(--bs, 1) * 1.2)); }
@@ -286,7 +260,6 @@ button { font: inherit; color: inherit; }
 
 /* ── Spinner de 8 barras (2x5 sobre 16x16) ─────────────────────────────────── */
 .spinner { position: relative; width: 16px; height: 16px; }
-.pill[data-s="summarizing"] .spinner i { background: rgba(52, 211, 153, .3); animation-name: spin-fade-verde; }
 @keyframes spin-fade-verde {
   0%   { background: rgba(52, 211, 153, .92); }
   100% { background: rgba(52, 211, 153, .15); }
@@ -339,9 +312,8 @@ button { font: inherit; color: inherit; }
   transition: all .1s var(--ease);
 }
 .sat svg { width: 15px; height: 15px; fill: none; stroke: var(--tinta); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-.sat-notes { left: auto; right: 100%; transform-origin: right center; }
-/* actualización: a la izquierda de Grabar Meet */
-.sat-update { left: auto; right: calc(100% + 36px); transform-origin: right center; border-color: rgba(167, 139, 250, .55); }
+/* actualización: a la izquierda de la píldora */
+.sat-update { left: auto; right: 100%; transform-origin: right center; border-color: rgba(167, 139, 250, .55); }
 .sat-update svg { stroke: var(--violeta-suave); }
 .hot[data-s="ready"] .sat { opacity: 1; transform: none; pointer-events: auto; }
 .sat:hover { background: rgba(34, 27, 50, .95); }
@@ -400,9 +372,6 @@ kbd {
   animation: card-in .4s ease-out both;
 }
 .card.error { border-color: rgba(248, 113, 113, .38); }
-.card.ok { border-color: rgba(52, 211, 153, .3); }
-.card.ok .card-ico { stroke: var(--verde); }
-.card.ok .card-act:hover { background: rgba(52, 211, 153, .25); border-color: rgba(52, 211, 153, .5); }
 .card.out { opacity: 0; filter: blur(4px); transition: opacity .15s ease, filter .15s ease; }
 @keyframes card-in {
   from { opacity: 0; filter: blur(6px); }

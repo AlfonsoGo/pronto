@@ -8,7 +8,7 @@ use crate::aisetup::AiSetupStatus;
 use crate::models::*;
 use crate::updater::{self, UpdateStatus};
 use crate::state::{self, AppState, Cmd};
-use crate::{aisetup, audio, autostart, db, errlog, flowbar, hotkey, inject, meeting, modeldl, ollama, pronounce, summary, tray};
+use crate::{aisetup, audio, autostart, db, errlog, flowbar, hotkey, inject, modeldl, ollama, pronounce, tray};
 use base64::Engine as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,13 +29,8 @@ pub fn apply_settings(app: &AppHandle, st: &Arc<AppState>, mut new: Settings) ->
     new.ollama_url = resolve_ollama_url(&new.ollama_url, &st.settings.read().ollama_url)?;
     // 2.3.4: como mucho 5 perfiles de 300 caracteres; una fila sin perfil vuelve a su estilo.
     crate::models::sanear_perfiles(&mut new);
-    // `meetingDetect` (booleano antiguo) y `meetingAuto` van a la par. Si la UI solo cambió el
-    // booleano, manda ese; si no, manda `meetingAuto`.
     {
         let prev = st.settings.read();
-        if new.meeting_auto == prev.meeting_auto && new.meeting_detect != prev.meeting_detect {
-            new.meeting_auto = if new.meeting_detect { MeetingAuto::Auto } else { MeetingAuto::Off };
-        }
         // Monitor de la barra: el rectángulo lo pone el backend al cambiar de monitor (la UI solo
         // manda el nombre de dispositivo); si no cambia, se conserva el guardado.
         new.flow_bar_monitor_rect = if new.flow_bar_monitor == prev.flow_bar_monitor {
@@ -43,11 +38,9 @@ pub fn apply_settings(app: &AppHandle, st: &Arc<AppState>, mut new: Settings) ->
         } else {
             new.flow_bar_monitor.as_deref().and_then(flowbar::monitor_rect)
         };
-        new.meeting_auto_confirmed = meeting_confirmed(prev.meeting_auto_confirmed, prev.meeting_auto, new.meeting_auto, new.meeting_auto_confirmed);
         new.usage_stats = prev.usage_stats;
         new.usage_notice_version = prev.usage_notice_version.clone();
     }
-    new.meeting_detect = new.meeting_auto != MeetingAuto::Off;
     // Una carpeta del modelo nueva no se guarda hasta que el motor la carga bien: si no vale (le
     // falta algo, está dañada), el motor dice por qué y los ajustes conservan la que funcionaba. Si
     // se guardara antes, un modelo malo dejaría a Pronto sin motor en cada arranque (rompedor, ALTA 2).
@@ -120,13 +113,6 @@ fn resolve_ollama_url(wanted: &str, stored: &str) -> Result<String, String> {
     }
 }
 
-/// `meetingAutoConfirmed` (decisión de Txonso, 23-oct-2026: la primera vez que «Automático» fuera a
-/// grabar, se pregunta). Un «sí» no se deshace guardando ajustes (una UI antigua puede mandarlo en
-/// `false`), y elegir «Automático» a mano en Ajustes también es haberlo dicho.
-fn meeting_confirmed(prev_confirmed: bool, prev: MeetingAuto, new: MeetingAuto, sent: bool) -> bool {
-    prev_confirmed || sent || (new == MeetingAuto::Auto && prev != MeetingAuto::Auto)
-}
-
 /// La carpeta del modelo ya cargó bien: ahora sí se guarda en los ajustes.
 fn adopt_model_dir(app: &AppHandle, st: &Arc<AppState>, dir: String) {
     let s = {
@@ -194,7 +180,6 @@ pub fn reset_shortcuts(app: AppHandle, st: St) -> Result<Settings, String> {
     s.hotkey_paste_last = defaults.hotkey_paste_last;
     s.hotkey_copy_last = defaults.hotkey_copy_last;
     s.hotkey_transform = defaults.hotkey_transform;
-    s.hotkey_meeting = defaults.hotkey_meeting;
     apply_settings(&app, st.inner(), s.clone())?;
     Ok(s)
 }
@@ -729,8 +714,7 @@ pub fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
     Ok(flowbar::list_monitors(&app))
 }
 
-/// Muestra y enfoca el hub; con `page` emite `hub://navigate { page, id? }` (`id` abre el detalle,
-/// p. ej. `{ page: "notetaker", id }` para una reunión).
+/// Muestra y enfoca el hub; con `page` emite `hub://navigate { page, id? }` (`id` abre el detalle).
 #[tauri::command]
 pub fn open_hub(app: AppHandle, page: Option<String>, id: Option<i64>) -> Result<(), String> {
     tray::open_hub(&app, page.as_deref(), id);
@@ -744,93 +728,14 @@ pub fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> 
     Ok(())
 }
 
-// ------------------------------------------------------------ Notetaker (reuniones)
+// ------------------------------------------------------------ reuniones guardadas
 
-/// Empieza a tomar notas (mic + audio del sistema). Devuelve la reunión creada.
+/// Las reuniones salen de Pronto en la 2.3.4 (ADR 0001), pero las guardadas siguen en la base
+/// (regla 2). El hub solo pregunta si hay alguna: quien solo usaba reuniones también viene de una
+/// versión anterior y ve «Lo nuevo» (rompedor 25-oct, BAJA 3).
 #[tauri::command]
-pub async fn start_meeting(app: AppHandle, st: St<'_>, title: Option<String>) -> Result<Meeting, String> {
-    let st = st.inner().clone();
-    blocking(move || meeting::start(&app, &st, title)).await
-}
-
-/// Para la reunión; el resumen llega después por `meeting://summary`.
-#[tauri::command]
-pub async fn stop_meeting(app: AppHandle, st: St<'_>) -> Result<Meeting, String> {
-    let st = st.inner().clone();
-    blocking(move || meeting::stop(&app, &st)).await
-}
-
-#[tauri::command]
-pub async fn meeting_status(st: St<'_>) -> Result<MeetingStatus, String> {
-    let st = st.inner().clone();
-    blocking(move || {
-        Ok(match st.meeting.status() {
-            Some((meeting, elapsed_ms)) => MeetingStatus { active: true, meeting: Some(meeting), elapsed_ms },
-            None => MeetingStatus { active: false, meeting: None, elapsed_ms: 0 },
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-pub fn list_meetings(st: St, query: Option<String>, limit: i64, offset: i64) -> Result<Vec<MeetingListItem>, String> {
-    st.db.list_meetings(query.as_deref(), limit, offset).map_err(err)
-}
-
-#[tauri::command]
-pub fn get_meeting(st: St, id: i64) -> Result<MeetingDetail, String> {
-    st.db.get_meeting_detail(id).map_err(err)?.ok_or_else(|| "Esa reunión ya no existe".to_string())
-}
-
-#[tauri::command]
-pub fn rename_meeting(st: St, id: i64, title: String) -> Result<(), String> {
-    if title.trim().is_empty() {
-        return Err("El título no puede estar vacío".into());
-    }
-    st.db.rename_meeting(id, &title).map_err(err)
-}
-
-#[tauri::command]
-pub fn delete_meeting(st: St, id: i64) -> Result<(), String> {
-    if st.meeting.status().is_some_and(|(m, _)| m.id == id) {
-        return Err("La reunión sigue en curso: párala antes de eliminarla".into());
-    }
-    if st.meeting.is_processing(id) {
-        return Err("Se están generando las notas de esta reunión: espera a que terminen para eliminarla".into());
-    }
-    let m = st.db.get_meeting(id).map_err(err)?;
-    st.db.delete_meeting(id).map_err(err)?;
-    if let Some(m) = m {
-        meeting::remove_audio_files(&m);
-    }
-    Ok(())
-}
-
-/// Reintenta o regenera las notas (fase 2 en segundo plano; avisa con `meeting://progress`,
-/// `meeting://state` y `meeting://summary`).
-#[tauri::command]
-pub fn retry_summary(app: AppHandle, st: St, id: i64) -> Result<(), String> {
-    meeting::retry_summary(&app, st.inner(), id)
-}
-
-/// Pregunta libre sobre las reuniones (o sobre una sola con `meetingId`).
-#[tauri::command]
-pub async fn ask_meetings(st: St<'_>, question: String, meeting_id: Option<i64>) -> Result<String, String> {
-    let st = st.inner().clone();
-    blocking(move || meeting::ask(&st, &question, meeting_id)).await
-}
-
-/// La reunión en Markdown: título, fecha, resumen, tareas, decisiones y transcripción.
-#[tauri::command]
-pub fn export_meeting(st: St, id: i64) -> Result<String, String> {
-    let detail = st.db.get_meeting_detail(id).map_err(err)?.ok_or("Esa reunión ya no existe")?;
-    Ok(summary::to_markdown(&detail))
-}
-
-/// Marca o desmarca una tarea del resumen.
-#[tauri::command]
-pub fn toggle_action_item(st: St, meeting_id: i64, index: i64) -> Result<(), String> {
-    st.db.toggle_action_item(meeting_id, index).map_err(err)
+pub fn has_saved_meetings(st: St) -> Result<bool, String> {
+    st.db.has_saved_meetings().map_err(err)
 }
 
 // ------------------------------------------------------------ registro de errores
@@ -953,23 +858,6 @@ mod tests {
         assert_eq!(resolve_ollama_url("  ", "http://127.0.0.1:1"), Ok(Settings::default().ollama_url));
         // La guardada no se vuelve a comprobar: un ajuste ajeno (el micrófono del menú) no falla por ella.
         assert_eq!(resolve_ollama_url("http://192.168.1.50:11434", "http://192.168.1.50:11434").as_deref(), Ok("http://192.168.1.50:11434"));
-    }
-
-    #[test]
-    fn el_si_a_las_reuniones_automaticas_no_se_deshace_al_guardar_ajustes() {
-        use MeetingAuto::*;
-        // Ya confirmado: una UI que manda `false` no lo borra.
-        assert!(meeting_confirmed(true, Auto, Auto, false));
-        assert!(meeting_confirmed(true, Ask, Off, false));
-        // Sin confirmar y sin tocar el modo: sigue sin confirmar (la pregunta de la primera vez).
-        assert!(!meeting_confirmed(false, Auto, Auto, false));
-        assert!(!meeting_confirmed(false, Ask, Ask, false));
-        assert!(!meeting_confirmed(false, Auto, Off, false));
-        // Elegir «Automático» a mano desde otro modo ya es haberlo dicho.
-        assert!(meeting_confirmed(false, Ask, Auto, false));
-        assert!(meeting_confirmed(false, Off, Auto, false));
-        // El backend que guarda el sí lo manda a true.
-        assert!(meeting_confirmed(false, Auto, Auto, true));
     }
 
     #[test]

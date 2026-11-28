@@ -4,7 +4,7 @@ Fuente de la lista: `specs/mac/funciones.json` (72 funciones de la versión de W
 FR-18; las FR-11 a FR-16 están planificadas y aún no existen en Windows). `tests/mac.test.mjs` falla si una
 función no tiene fila aquí o si «degradado»/«no» no lleva su motivo.
 
-**Resumen: 66 hechas · 3 degradadas · 3 no (con motivo).** «Hecho» quiere decir escrito y
+**Resumen: 57 hechas · 2 degradadas · 13 no (con motivo; 10 son las funciones de reuniones, retiradas en la 2.3.4 por el ADR 0001).** «Hecho» quiere decir escrito y
 comprobado al compilar para Mac desde Windows; probarlo en un Mac de verdad es `scripts/mac/probar.sh` +
 `docs/mac/PROBAR.md`.
 
@@ -51,16 +51,16 @@ comprobado al compilar para Mac desde Windows; probarlo en un Mac de verdad es `
 | F39 | Fijar la barra a un monitor y seguir al cursor | hecho | Monitores por CoreGraphics/NSScreen; la barra sigue al cursor. |
 | F40 | Menu contextual de la barra (ocultar 1 hora, microfono, configuracion) | hecho | Común: el mismo código en Windows y Mac. |
 | F41 | Avisos de la barra como tarjeta | hecho | Común: el mismo código en Windows y Mac. |
-| F42 | Deteccion automatica de Zoom, Teams y Meet por uso del microfono | degradado | Apps de escritorio (Zoom, Teams, FaceTime, Webex, Slack…) por el uso del micro por proceso (Core Audio). Una llamada en el navegador (Meet) solo se avisa como dudosa y nunca se graba sola: leer el título de la pestaña pediría el permiso de Grabación de pantalla, que Pronto no pide. |
-| F43 | Modos de reunion automatica (auto, preguntar, manual) | hecho | Común: el mismo código en Windows y Mac. |
-| F44 | Parada automatica de la reunion al dejar de usar el microfono | hecho | Común: el mismo código en Windows y Mac. |
-| F45 | Grabacion de reunion por dos pistas (microfono y audio del sistema) | hecho | Micro + audio del sistema con el «process tap» de Core Audio (cpal) desde macOS 14.6; en 14.0-14.5 la reunión graba solo el micrófono. |
-| F46 | Atajo Win+Alt+M para iniciar o parar una reunion a mano | hecho | fn + M por defecto. |
-| F47 | Transcripcion final con quien dijo que (Tu / Ellos) | hecho | Común (Whisper con Metal o Parakeet). |
-| F48 | Notas de reunion: resumen, tareas, decisiones y citas | hecho | Común: el mismo código en Windows y Mac. |
-| F49 | Reintentar el procesado de una reunion | hecho | Común: el mismo código en Windows y Mac. |
-| F50 | Preguntar sobre tus reuniones con IA local | hecho | Común: el mismo código en Windows y Mac. |
-| F51 | Audio de reunion opcional y borrado seguro | hecho | Común: el mismo código en Windows y Mac. |
+| F42 | Deteccion automatica de Zoom, Teams y Meet por uso del microfono | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F43 | Modos de reunion automatica (auto, preguntar, manual) | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F44 | Parada automatica de la reunion al dejar de usar el microfono | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F45 | Grabacion de reunion por dos pistas (microfono y audio del sistema) | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F46 | Atajo Win+Alt+M para iniciar o parar una reunion a mano | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F47 | Transcripcion final con quien dijo que (Tu / Ellos) | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F48 | Notas de reunion: resumen, tareas, decisiones y citas | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F49 | Reintentar el procesado de una reunion | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F50 | Preguntar sobre tus reuniones con IA local | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
+| F51 | Audio de reunion opcional y borrado seguro | no | Retirada en 2.3.4 en Windows y en Mac (ADR 0001): las reuniones salen de Pronto. Las guardadas siguen en la base (regla 2). |
 | F52 | Historial de dictados agrupado por dia con busqueda | hecho | Común: el mismo código en Windows y Mac. |
 | F53 | Copiar, reproducir y eliminar dictados | hecho | Común: el mismo código en Windows y Mac. |
 | F54 | Audio guardado de cada dictado | hecho | Común: el mismo código en Windows y Mac. |
