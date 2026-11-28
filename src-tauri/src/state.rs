@@ -1948,8 +1948,13 @@ fn oir_orden(st: &Arc<AppState>, samples: &[f32], pistas: &[String]) -> Result<S
 /// sin quitarle el motor a nadie (`Engine::transcribe_live`) y la Flow bar lo enseña (`dictation://live`).
 fn start_live(app: &AppHandle, st: &Arc<AppState>, tap: audio::Tap, vista: bool, pulidor: Option<Arc<polish::Pulidor>>, contexto: contexto::Pendiente) -> Option<crate::vivo::Sesion> {
     let (st1, st2, st3, app) = (st.clone(), st.clone(), st.clone(), app.clone());
-    // La Flow bar enseña la vista con el diccionario ya aplicado (BELTR-PRT-11).
+    // La Flow bar enseña la vista con el diccionario ya aplicado (BELTR-PRT-11), y con el mismo formato
+    // que se pegará: un perfil de «números en letra» en la app de delante también vale en el texto en vivo.
     let words = dictionary(st);
+    let formato_vivo = {
+        let t = inject::foreground_app();
+        crate::perfil::formato(&st.settings.read(), text::category_for_app(&t.exe, &t.title))
+    };
     // Segmentos confirmados (BELTR-PRT-16): cada uno se transcribe entero por el camino del dictado y, con
     // el pulido encendido, se pule en segundo plano con la tubería de la app que tiene delante.
     let whisper = st.engine.is_whisper();
@@ -2013,7 +2018,7 @@ fn start_live(app: &AppHandle, st: &Arc<AppState>, tap: audio::Tap, vista: bool,
         }),
         Box::new(move |s: &[f32]| st2.engine.transcribe_live(s)),
         Box::new(move |v: &crate::vivo::Vista| {
-            let _ = app.emit("dictation://live", v.con_diccionario(&words));
+            let _ = app.emit("dictation://live", v.con_formato(&words, formato_vivo));
         }),
         opciones,
     )
