@@ -2,57 +2,51 @@
 // Estructura y textos de Wispr Flow [docs/wispr-ui-spec.md §2]; aspecto de Pronto (Cristal etéreo).
 import { icon } from './shared/icons.js';
 import {
-  invoke, listen, win, state, loadSettings, refreshEngine, refreshModel, applyModelProgress, refreshStats, notify, applySettingsEffects, IS_MOCK, subscribe,
+  invoke, listen, win, state, loadSettings, refreshEngine, refreshModel, applyModelProgress, refreshStats, notify, applySettingsEffects, IS_MOCK,
   refreshUpdate, applyUpdateAvailable, applyUpdateStatus, applyUpdateProgress,
 } from './hub/api.js';
-import { t, esc, $, $$, toast, closeMenu, hasModal, errText, flushPending, openModal, keysHtml, IS_MAC } from './hub/util.js';
+import { t, esc, $, $$, toast, closeMenu, hasModal, errText, flushPending, openModal, keysHtml } from './hub/util.js';
 import home from './hub/pages/home.js';
 import insights from './hub/pages/insights.js';
-import dictionary from './hub/pages/dictionary.js';
-import snippets from './hub/pages/snippets.js';
+import misPalabras from './hub/pages/mis-palabras.js';
 import style from './hub/pages/style.js';
 import transforms from './hub/pages/transforms.js';
-import notes from './hub/pages/notes.js';
-import meetings from './hub/pages/meetings.js';
 import novedades, { maybeShowWhatsNew, unseen as novedadesSinVer } from './hub/pages/novedades.js';
 import { maybeAskUsage } from './hub/uso.js';
-import permisos from './hub/pages/permisos.js';
 import { initMac } from './hub/mac.js';
-import { initMeetingState, live as liveMeeting } from './hub/meeting.js';
 import { openSettings, openSettingsDialog } from './hub/pages/settings.js';
 import { mountUpdateBanner } from './hub/update.js';
 
-const PAGES = { home, meetings, insights, dictionary, snippets, style, transforms, notes, novedades, permisos };
-// Menú pensado para quien no sabe de informática (pruebas con tres primerizos, 24-oct-2026): solo lo de la primera semana.
-// Estadísticas se abre desde la tarjeta de cifras de Dictado y Transforms desde Configuración → IA en tu PC.
+const PAGES = { home, insights, dictionary: misPalabras, style, transforms, novedades };
+// Menú de la 2.3.4 (specs/2.3.4/CONTRATO.md): 6 entradas, en este orden: Dictado, Mis palabras, Cómo escribe, Órdenes
+// (arriba) y Novedades y Configuración (abajo). Reuniones y Notas salieron del panel; «Atajos de texto» es ahora la pestaña
+// «Atajos» de Mis palabras y «Permisos del Mac» vive dentro de Configuración. Estadísticas se abre desde la tarjeta de
+// cifras de Dictado.
 const NAV = () => [
   { id: 'home', label: t('Dictado'), icon: 'mic' },
-  { id: 'meetings', label: t('Reuniones'), icon: 'disc-2' },
   { id: 'dictionary', label: t('Mis palabras'), icon: 'book-a' },
-  { id: 'snippets', label: t('Atajos de texto'), icon: 'scissors' },
   { id: 'style', label: t('Cómo escribe'), icon: 'type' },
-  { id: 'notes', label: t('Notas'), icon: 'notebook-pen' },
-  // Solo en Mac: los permisos que pide macOS.
-  ...(IS_MAC ? [{ id: 'permisos', label: t('Permisos del Mac'), icon: 'shield-check' }] : []),
+  { id: 'transforms', label: t('Órdenes'), icon: 'wand-sparkles' },
 ];
 
 const ALIAS = {
   dictation: 'home', dictado: 'home', history: 'home', historial: 'home', inicio: 'home',
-  notetaker: 'meetings', meeting: 'meetings', meets: 'meetings', meet: 'meetings', reuniones: 'meetings', 'notas de reunión': 'meetings', 'notas de reunion': 'meetings',
   stats: 'insights', estadisticas: 'insights', 'estadísticas': 'insights',
   diccionario: 'dictionary', words: 'dictionary', palabras: 'dictionary', 'mis palabras': 'dictionary',
-  fragmentos: 'snippets', atajos: 'snippets', 'atajos de texto': 'snippets', estilo: 'style', reescribir: 'transforms',
-  scratchpad: 'notes', notas: 'notes', 'bloc de notas': 'notes', notes: 'notes',
+  snippets: 'dictionary', fragmentos: 'dictionary', atajos: 'dictionary', 'atajos de texto': 'dictionary',
+  estilo: 'style', reescribir: 'transforms', ordenes: 'transforms', 'órdenes': 'transforms',
   whatsnew: 'novedades', changelog: 'novedades', news: 'novedades',
 };
+// Nombres viejos que abren Mis palabras en la pestaña «Atajos».
+const SUBTAB = { snippets: 'snippets', fragmentos: 'snippets', atajos: 'snippets', 'atajos de texto': 'snippets' };
 const SETTINGS_ALIAS = {
   shortcuts: ['general', 'shortcuts'], atajos: ['general', 'shortcuts'], hotkeys: ['general', 'shortcuts'],
   microphone: ['general', 'mic'], mic: ['general', 'mic'], microfono: ['general', 'mic'], 'micrófono': ['general', 'mic'],
   languages: ['general', 'langs'], idiomas: ['general', 'langs'],
-  meetings: ['meetings'], meets: ['meetings'], reuniones: ['meetings'], notetaker: ['meetings'],
   general: ['general'], system: ['system'], sistema: ['system'], experimental: ['experimental'],
   data: ['data'], privacy: ['data'], privacidad: ['data'], datos: ['data'],
   engine: ['engine'], motor: ['engine'], whisper: ['engine'], parakeet: ['engine'],
+  permisos: ['permisos'], permissions: ['permisos'],
 };
 
 let current = { id: null, cleanup: null };
@@ -74,6 +68,7 @@ function shellHtml() {
   return `
   <header class="hdr" data-tauri-drag-region>
     <button class="hbtn" id="sb-toggle" aria-label="${esc(t('Plegar o desplegar la barra lateral'))}" title="${esc(t('Plegar o desplegar la barra lateral'))}">${icon('panel-left', 19)}</button>
+    <button class="hbtn" data-act="help" aria-label="${esc(t('Cómo se usa'))}" title="${esc(t('Cómo se usa'))}">${icon('circle-help', 19)}</button>
     <div class="hdr-fill" data-tauri-drag-region></div>
     <div class="dict-pill" id="dict-pill" hidden role="status"></div>
     <div class="wc">
@@ -85,7 +80,7 @@ function shellHtml() {
   <div class="body">
     <aside class="sb" aria-label="${esc(t('Navegación'))}">
       <button class="brand" data-nav="home" aria-label="Pronto"><img src="assets/brand/pronto_mark.png" alt="" width="24" height="24"><span class="lbl">Pronto</span>${state.app.test ? `<span class="dev-tag lbl">${esc(t('PRUEBAS'))}</span>` : ''}</button>
-      <nav class="nav-list">${NAV().map((n) => `<button class="nav" data-nav="${n.id}">${icon(n.icon, 20)}<span class="lbl">${esc(n.label)}</span>${n.id === 'meetings' ? '<i class="rec-dot nav-rec" id="nav-rec" hidden></i>' : ''}</button>`).join('')}</nav>
+      <nav class="nav-list">${NAV().map((n) => `<button class="nav" data-nav="${n.id}">${icon(n.icon, 20)}<span class="lbl">${esc(n.label)}</span></button>`).join('')}</nav>
       <div class="sb-fill"></div>
       <button class="eng tarj" id="eng-card" data-act="open-data">
         <span class="in">
@@ -95,9 +90,8 @@ function shellHtml() {
         </span></button>
       <button class="eng-mini" id="eng-mini" data-act="open-data" aria-label="${esc(t('Voz y texto locales · No salen de tu equipo'))}">${icon('shield-check', 20)}<i class="dot ${ev.dot}"></i></button>
       <div class="sb-div"></div>
-      <button class="nav" data-act="settings">${icon('settings', 20)}<span class="lbl">${esc(t('Configuración'))}</span></button>
-      <button class="nav" data-act="help">${icon('circle-help', 20)}<span class="lbl">${esc(t('Cómo se usa'))}</span></button>
       ${novedadesNavHtml()}
+      <button class="nav" data-act="settings">${icon('settings', 20)}<span class="lbl">${esc(t('Configuración'))}</span></button>
       ${state.app.version ? `<div class="sb-ver lbl">v${esc(state.app.version)}${state.app.test ? ` · ${esc(t('pruebas'))}` : ''}</div>` : ''}
     </aside>
     <main class="main"><div class="upd-slot" id="upd-slot" hidden></div><div class="page-shell carcasa"><div class="nucleo page-core"><div class="page-scroll" id="page" tabindex="0"></div></div></div></main>
@@ -128,12 +122,6 @@ function updateEngineCard() {
   const mm = $('#eng-mini'); if (mm) mm.dataset.state = ev.cls;
 }
 
-function updateRecDot() {
-  const d = $('#nav-rec'); if (!d) return;
-  d.hidden = !liveMeeting.active;
-  const b = d.closest('.nav'); if (b) b.classList.toggle('is-rec', !!liveMeeting.active);
-}
-
 function applySidebar(collapsed) {
   app.classList.toggle('sb-collapsed', collapsed);
   $$('.sb .nav, .sb .brand', app).forEach((b) => {
@@ -148,7 +136,6 @@ function buildShell() {
   app.innerHTML = shellHtml();
   applySidebar(collapsed);
   updateEngineCard();
-  updateRecDot();
   highlightNav();
   mountUpdateBanner($('#upd-slot'));
 }
@@ -169,6 +156,9 @@ const ctx = { navigate, openSettings };
 // (Transforms: rompedor 23-oct, hub MEDIA 2). `force` (rehacer el marco, abrir una reunión) no pregunta.
 async function navigate(id, { force = false } = {}) {
   id = String(id || 'home').toLowerCase();
+  // «Permisos del Mac» vive en Configuración (el Mac abre el hub con ?page=permisos al pedir permisos).
+  if (id === 'permisos') { openSettings('permisos'); if (current.id) return; id = 'home'; }
+  if (SUBTAB[id]) ctx.wordsTab = SUBTAB[id];
   id = ALIAS[id] || id;
   if (!PAGES[id]) id = 'home';
   if (id === current.id && !force) { const p = $('#page'); if (p) p.scrollTo({ top: 0, behavior: 'smooth' }); return; }
@@ -263,7 +253,7 @@ app.addEventListener('click', (e) => {
   if (e.target.closest('#sb-toggle')) { toggleSidebar(); return; }
   const nav = e.target.closest('[data-nav]');
   if (nav) { navigate(nav.dataset.nav); return; }
-  const act = e.target.closest('.sb [data-act]');
+  const act = e.target.closest('.sb [data-act], .hdr [data-act]');
   if (!act) return;
   if (act.dataset.act === 'settings') openSettings('general');
   else if (act.dataset.act === 'help') helpDialog();
@@ -315,7 +305,7 @@ async function boot() {
   // Escuchar el motor ANTES de preguntar su estado: si el aviso «listo» llegara entre la consulta y
   // el listen (la de GitHub puede tardar al encender el PC), el hub se quedaba en «Cargando el motor…».
   await listen('engine://status', (e) => { state.engine = e; updateEngineCard(); notify('engine'); });
-  await Promise.all([refreshEngine(), refreshModel(), refreshStats(), initMeetingState(), refreshUpdate()]);
+  await Promise.all([refreshEngine(), refreshModel(), refreshStats(), refreshUpdate()]);
   // Red de seguridad: mientras no esté listo ni en error, se vuelve a preguntar cada 2 s.
   const enginePoll = setInterval(() => {
     if (state.engine.ready || state.engine.error) { clearInterval(enginePoll); return; }
@@ -324,24 +314,22 @@ async function boot() {
   try { state.app = await invoke('app_info'); } catch { /* versión desconocida: no se enseña */ }
   buildShell();
   initMac({ win, closeAction: () => windowAction('close') });
-  subscribe((what) => { if (what === 'meeting') updateRecDot(); });
 
   const qs = new URLSearchParams(location.search);
-  if (qs.get('meeting')) ctx.openMeeting = Number(qs.get('meeting'));
   navigate(qs.get('page') || 'home');
   if (qs.get('settings')) openSettingsFrom(qs.get('settings'));
   // Estadísticas de uso: se pregunta una vez, antes que «Lo nuevo» (que espera a la próxima apertura). En la maqueta, solo con ?uso.
-  if (!IS_MOCK || qs.has('uso')) maybeAskUsage({ blocked: !!qs.get('meeting') || !!qs.get('settings') || !['home', null].includes(qs.get('page')) });
+  if (!IS_MOCK || qs.has('uso')) maybeAskUsage({ blocked: !!qs.get('settings') || !['home', null].includes(qs.get('page')) });
   // «Lo nuevo» tras actualizar, una vez por versión. En la maqueta solo con ?novedades (si no, taparía las páginas en los tests).
   if (!IS_MOCK || qs.has('novedades')) {
-    // Quien solo usa reuniones también viene de una versión anterior (rompedor 25-oct, BAJA 3): `get_stats` no las cuenta.
+    // Quien solo usaba reuniones (las guardadas siguen en la base, regla 2) también viene de una versión anterior (rompedor 25-oct, BAJA 3): `get_stats` no las cuenta.
     const veteranOf = async () => (state.stats?.dictations || 0) > 0
       || (await invoke('list_meetings', { query: null, limit: 1, offset: 0 }).then((l) => (l || []).length > 0).catch(() => false));
-    setTimeout(async () => maybeShowWhatsNew(ctx, { veteran: await veteranOf(), force: IS_MOCK, blocked: hasModal() || !!qs.get('meeting') || !!qs.get('settings') || !['home', null].includes(qs.get('page')) }), 150);
+    setTimeout(async () => maybeShowWhatsNew(ctx, { veteran: await veteranOf(), force: IS_MOCK, blocked: hasModal() || !!qs.get('settings') || !['home', null].includes(qs.get('page')) }), 150);
   }
   document.addEventListener('pronto:novedades-vistas', updateNovedadesNav);
 
-  listen('hub://navigate', (p) => { const page = (p && p.page) || 'home'; if (p && p.id != null) ctx.openMeeting = Number(p.id); if (String(page).toLowerCase() === 'settings') openSettings('general'); else navigate(page, { force: ctx.openMeeting != null }); });
+  listen('hub://navigate', (p) => { const page = (p && p.page) || 'home'; if (String(page).toLowerCase() === 'settings') openSettings('general'); else navigate(page); });
   listen('hub://settings', (p) => openSettingsFrom(p && p.tab));
   listen('model://progress', applyModelProgress);
   listen('update://available', applyUpdateAvailable);

@@ -1,5 +1,5 @@
 // «Activar IA local»: estado compartido, aviso previo y los trozos de interfaz (tarjeta y botón) que
-// usan Configuración, Estilo, Transforms y Reuniones. Contrato v6 en docs/ARQUITECTURA.md.
+// usan Configuración, Cómo escribe y Órdenes. Contrato v6 en docs/ARQUITECTURA.md.
 //
 // Uso en una página:
 //   plantilla:   ${aiSlot('card')}  (tarjeta completa)  o  ${aiSlot('cta')}  (botón/progreso en línea)
@@ -64,7 +64,7 @@ function consent() {
       body: `<div class="ai-consent"><p>${what}</p>
         <ul>
           <li>${esc(t('Usa la CPU y la memoria de tu PC; en equipos modestos puede ir más lento.'))}</li>
-          <li>${esc(t('Sirve para pulir, corregir y resumir textos y reuniones.'))}</li>
+          <li>${esc(t('Sirve para pulir tus dictados, para los perfiles y para las órdenes.'))}</li>
           <li>${esc(t('El dictado normal no la necesita: funciona igual sin esto.'))}</li>
           ${hasOllama ? '' : `<li>${esc(t('Ollama se instala solo para tu usuario, sin pedir permisos de administrador.'))}</li>`}
         </ul></div>`,
@@ -139,7 +139,7 @@ function errorHtml(retryLabel) {
 
 function cardHtml() {
   const k = aiKind(), s = ai.status || {};
-  let title = t('Activar IA local'), body = '', desc = t('Pule y corrige tus textos, resume reuniones y responde preguntas sobre ellas, todo en tu PC.');
+  let title = t('Activar IA local'), body = '', desc = t('Pule tus dictados, aplica tus perfiles y hace las órdenes, todo en tu PC.');
   if (k === 'ready') {
     title = t('IA local lista');
     desc = t('Ollama y el modelo {m} están listos en tu equipo.', { m: MODEL });

@@ -7,6 +7,7 @@ import {
 import { mountCleanup } from './cleanup.js';
 import { switchHtml, selectHtml } from '../ui.js';
 import { aiSlot, aiMount } from '../ai.js';
+import permisos from './permisos.js';
 
 export const VERSION = 'Pronto v2.3.0';
 /** Versión real del ejecutable (la da `app_info`, la misma que la barra lateral; si falta, `update_status`); `VERSION`
@@ -19,12 +20,13 @@ const versionLabel = () => {
 // Los id no cambian: los usan los enlaces (`?settings=`), «Cómo se usa» y los tests.
 import { shortensRetention } from '../retencion.js';
 
+// 2.3.4: fuera «Reuniones»; en Mac, «Permisos del Mac» vive aquí (antes era una página del menú).
 const TABS = () => [
   { group: t('Configuración'), items: [
     { id: 'general', icon: 'sliders-horizontal', label: t('Lo básico') },
     { id: 'system', icon: 'monitor', label: t('Ventana y sonidos') },
-    { id: 'meetings', icon: 'disc-2', label: t('Reuniones') },
     { id: 'data', icon: 'shield-check', label: t('Privacidad y datos') },
+    ...(IS_MAC ? [{ id: 'permisos', icon: 'lock', label: t('Permisos del Mac') }] : []),
   ] },
   { group: t('Avanzado'), items: [
     { id: 'engine', icon: 'cpu', label: t('Reconocimiento de voz') },
@@ -47,7 +49,7 @@ function engineChip() {
   return e.ready ? `<span class="badge ok"><i class="dot"></i>${esc(t('Listo'))}</span>` : `<span class="badge"><i class="dot"></i>${esc(t('Detenido'))}</span>`;
 }
 const ollamaNote = () => `<div class="aviso vio"><div class="in"><span class="ic-l">${icon('info', 18)}</span><div class="tx"><b>${esc(t('IA local opcional (Ollama)'))}</b>
-  <span>${esc(t('Se usa para pulir y reescribir textos, resumir reuniones y responder preguntas sobre ellas. Si no la instalas, el dictado y la transcripción funcionan igual. Puede ir más lento según tu PC.'))}
+  <span>${esc(t('Se usa para pulir tus dictados, para los perfiles de «Cómo escribe» y para las órdenes. Si no la instalas, el dictado funciona igual. Puede ir más lento según tu PC.'))}
   ${esc(t('Con el botón de abajo, Pronto la instala y la deja lista por ti.'))}</span></div></div></div>${aiSlot('card')}`;
 // ¿La URL de Ollama es de este PC (loopback)? 0.0.0.0 no cuenta. El host lo saca el parser WHATWG (el mismo
 // que usa el navegador): uno casero se deja engañar por `http://evil.example\@localhost`. Lo que no parsea, remoto.
@@ -62,7 +64,7 @@ const isLoopbackUrl = (u) => {
 };
 // Regla 1 (decisión de Txonso, 23-oct-2026): Ollama solo en este PC. Una dirección de otro equipo es un error
 // de validación: no se guarda (el backend la rechaza también, `aisetup::checked_local_url`).
-const REMOTE_MSG = () => t('Pronto solo usa Ollama en este PC (localhost o 127.0.0.1). Escribe una dirección de este equipo: con otra, tus dictados y reuniones tendrían que salir del PC.');
+const REMOTE_MSG = () => t('Pronto solo usa Ollama en este PC (localhost o 127.0.0.1). Escribe una dirección de este equipo: con otra, tus dictados tendrían que salir del PC.');
 const remoteOllamaNote = (url) => `<div class="aviso rojo" id="oll-remote" role="alert"${isLoopbackUrl(url) ? ' hidden' : ''}><div class="in"><span class="ic-l">${icon('triangle-alert', 18)}</span><div class="tx"><span>${esc(REMOTE_MSG())}</span></div></div></div>`;
 // Marca el campo de la URL como válido o no y enseña u oculta el error de debajo.
 function showOllamaUrlError(root, bad) {
@@ -85,29 +87,30 @@ const PARAKEET = {
 // camino rápido, specs/velocidad/2026-10-23.md). `reu`: % en reuniones de prueba troceadas (docs/asr-comparativa.md).
 // `frase`: tiempo por frase tras soltar el atajo (specs/velocidad/ y el juez). `null` = sin medir.
 const MEDIDO = {
-  parakeet: { tag: 'Recomendado · el más probado', cls: 'ok', juez: 12.4, reu: 5.7, frase: '0,35-0,55 s',
-    tip: 'El de fábrica: funciona en cualquier PC, sin tarjeta gráfica, y es el que más tiempo lleva en Pronto. Falla algo más que los Whisper grandes.' },
-  medium: { tag: 'Menos errores', cls: 'vio', juez: 8.1, reu: 3.4, frase: '0,24-0,29 s',
-    tip: 'El Whisper que menos falla, con dictados y con reuniones. Necesita tarjeta gráfica.' },
+  // 2.3.4: el motor de fábrica es Whisper (specs/2.3.4/CONTRATO.md §1); Parakeet queda como opción.
+  parakeet: { tag: 'Opción · cualquier PC', cls: '', juez: 12.4, reu: 5.7, frase: '0,35-0,55 s',
+    tip: 'Funciona en cualquier PC, en el procesador, sin tarjeta gráfica. Falla algo más que los Whisper grandes.' },
+  medium: { tag: 'De fábrica · menos errores', cls: 'ok', juez: 8.1, reu: 3.4, frase: '0,24-0,29 s',
+    tip: 'El Whisper que menos falla en dictados. Usa la tarjeta gráfica si la hay.' },
   small: { tag: 'Para gráficas pequeñas', cls: '', juez: null, reu: 4.0, frase: null,
-    tip: 'Ligero (1 GB de memoria de vídeo). En reuniones de prueba falló poco, pero no se ha medido con dictados reales.' },
+    tip: 'Ligero (1 GB de memoria de vídeo). En audios de prueba falló poco, pero no se ha medido con dictados reales.' },
   base: { tag: 'Sin probar', cls: '', juez: null, reu: null, frase: null,
     tip: 'El más pequeño (60 MB). No se ha medido en Pronto: úsalo solo si no cabe ningún otro.' },
 };
 const pct = (w) => String(w).replace('.', ',');
 function measured(m) {
   const d = MEDIDO[m.id];
-  if (!d) return m.wer == null ? t('errores sin medir') : t('{w} % de errores en reuniones', { w: pct(m.wer) });
-  const errs = d.juez != null ? t('{a} % de errores en dictados reales · {b} % en reuniones', { a: pct(d.juez), b: pct(d.reu) })
-    : d.reu != null ? t('{w} % de errores en reuniones', { w: pct(d.reu) }) : t('errores sin medir');
+  if (!d) return m.wer == null ? t('errores sin medir') : t('{w} % de errores en audios de prueba', { w: pct(m.wer) });
+  const errs = d.juez != null ? t('{a} % de errores en dictados reales · {b} % en audios de prueba', { a: pct(d.juez), b: pct(d.reu) })
+    : d.reu != null ? t('{w} % de errores en audios de prueba', { w: pct(d.reu) }) : t('errores sin medir');
   return d.frase ? `${errs} · ${t('{s} por frase', { s: d.frase })}` : errs;
 }
 function engineInUse(s) {
-  return s.asrEngine === 'whisper' ? (s.whisperModel || 'medium') : 'parakeet';
+  return (s.asrEngine || 'whisper') === 'whisper' ? (s.whisperModel || 'medium') : 'parakeet';
 }
 function modelRow(m, s) {
   const chosen = engineInUse(s) === m.id;
-  const loaded = chosen && (state.engine.active || 'parakeet') === (m.id === 'parakeet' ? 'parakeet' : 'whisper');
+  const loaded = chosen && (state.engine.active || s.asrEngine || 'whisper') === (m.id === 'parakeet' ? 'parakeet' : 'whisper');
   const present = m.id === 'parakeet' ? !!(state.model && state.model.complete) : m.present;
   const busy = asrDl && asrDl.file === m.file && (asrDl.state === 'downloading' || asrDl.state === 'verifying');
   const where = m.cpu ? 'CPU' : t('tarjeta gráfica ({g} GB)', { g: m.minVramGb });
@@ -132,7 +135,7 @@ function modelListHtml(s) {
 }
 function engineSummary(s) {
   const id = engineInUse(s);
-  const active = state.engine.active || 'parakeet';
+  const active = state.engine.active || s.asrEngine || 'whisper';
   const gpu = asrOpts && asrOpts.gpu ? `${asrOpts.gpu} · ${String(asrOpts.vramGb.toFixed(1)).replace('.', ',')} GB` : t('ninguna compatible');
   const name = id === 'parakeet' ? PARAKEET.name : ((asrOpts && asrOpts.whisper.find((m) => m.id === id)) || { name: 'Whisper' }).name;
   const loading = state.engine.loading || switching;
@@ -239,11 +242,12 @@ const VIEWS = {
         `<input class="input" data-text="firstName" maxlength="40" value="${esc(s.firstName || '')}" placeholder="${esc(t('Tu nombre'))}" aria-label="${esc(t('Nombre'))}" autocomplete="off" spellcheck="false">`),
       row(t('Decir «pulsa enter»'), t('Si acabas un dictado diciendo «pulsa enter», Pronto pulsa Enter por ti (por ejemplo, para enviar un mensaje).'), switchHtml('pressEnterCommand', s.pressEnterCommand, t('Decir «pulsa enter»'))),
       row(t('Texto en vivo'), t('Ves tus palabras en la barra mientras hablas. Al soltar, el texto llega antes porque ya está casi todo escrito.'), switchHtml('liveText', s.liveText !== false, t('Texto en vivo'))),
+      row(t('Contexto de pantalla'), t('Pronto lee el texto que hay junto al cursor para acertar nombres y palabras raras. Nunca en campos de contraseña. No se guarda y no sale de tu equipo.'), switchHtml('screenContext', !!s.screenContext, t('Contexto de pantalla'))),
     ].join(''));
   },
   engine(s) {
     return `<div class="aviso vio"><div class="in"><span class="ic-l">${icon('cpu', 18)}</span><div class="tx"><b>${esc(t('Qué programa convierte tu voz en texto'))}</b>
-      <span>${esc(t('Si no sabes cuál elegir, deja el recomendado.'))} ${esc(t('Parakeet va en cualquier PC. Whisper se equivoca menos con nombres y puntuación, pero necesita tarjeta gráfica. Tu diccionario se le pasa a Whisper como pista. Los modelos se bajan una vez y todo sigue siendo local.'))}</span></div></div></div>`
+      <span>${esc(t('Si no sabes cuál elegir, deja el de fábrica.'))} ${esc(t('Pronto usa Whisper de fábrica: se equivoca menos con nombres y puntuación, y tu diccionario le llega como pista. Parakeet es la otra opción y va en cualquier PC. Los modelos se bajan una vez y todo sigue siendo local.'))}</span></div></div></div>`
       + group(t('Ahora'), `<div id="asr-sum">${engineSummary(s)}</div>`)
       + group(t('Modelos'), `<div id="asr-list">${modelListHtml(s)}</div>`)
       + group(t('Avanzado'), row(t('Ruta del modelo Parakeet'), t('Carpeta con encoder, decoder, joiner y tokens.'),
@@ -264,27 +268,10 @@ const VIEWS = {
         selectHtml('theme', [{ value: 'dark', label: t('Oscuro') }, { value: 'light', label: t('Claro') }], s.theme, { label: t('Fondo oscuro o claro') })),
     ].join('')) + updateGroupHtml();
   },
-  meetings(s) {
-    const cur = s.meetingAuto || (s.meetingDetect === false ? 'off' : 'auto');
-    const opts = [
-      { v: 'auto', label: t('Automático'), sub: t('Empieza al detectar Teams, Zoom, Meet… y para al colgar') },
-      { v: 'ask', label: t('Preguntar antes'), sub: t('Te avisa al detectar una reunión y tú decides si tomar notas') },
-      { v: 'off', label: t('Desactivado'), sub: t('Solo toma notas cuando tú las inicias') },
-    ];
-    return `<section class="sgroup"><h3 class="overline">${esc(t('Grabar reuniones automáticamente'))}</h3><div class="opt-list" role="radiogroup" aria-label="${esc(t('Grabar reuniones automáticamente'))}">${opts.map((o) => `<button class="opt ${cur === o.v ? 'on' : ''}" role="radio" aria-checked="${cur === o.v}" data-auto="${o.v}"><span class="radio"></span><span class="opt-t"><b>${esc(o.label)}</b><small>${esc(o.sub)}</small></span></button>`).join('')}</div></section>` + group('', [
-      row(t('Tecla para grabar una reunión'), t('Empieza o termina la reunión con {keys}.', { keys: keysHtml(s.hotkeyMeeting) }),
-        `<button class="btn btn-secondary btn-sm" data-act="capture-meeting" id="cap-meeting">${esc(t('Cambiar tecla'))}</button>`),
-      row(t('Guardar el audio de las reuniones'), t('Conserva en este equipo el audio de tu micrófono y el del sistema. Por defecto se descarta al terminar de transcribir.'), switchHtml('meetingKeepAudio', s.meetingKeepAudio, t('Guardar el audio de las reuniones'))),
-    ].join('')) + ollamaNote() + group(t('Resumen · Ollama'), [
-      row(t('Modelo del resumen'), t('El modelo de Ollama que resume la reunión y extrae tareas y decisiones.'),
-        `<input class="input" data-text="ollamaModel" list="ollama-models" value="${esc(s.ollamaModel)}" aria-label="${esc(t('Modelo del resumen'))}" autocomplete="off" spellcheck="false"><datalist id="ollama-models"></datalist>`),
-      row(t('Estado'), '<span id="oll-state" class="muted">—</span>', `<button class="btn btn-secondary btn-sm" data-act="ollama-check">${icon('refresh-cw', 14)}${esc(t('Comprobar'))}</button>`),
-    ].join('')) + `<p class="consent" id="oll-meet-note" hidden>${icon('info', 14)}${esc(t('Sin Ollama las reuniones se transcriben, pero no se resumen. Puedes instalarlo cuando quieras; puede ir más lento según tu PC.'))}</p><div class="aviso amar"><div class="in"><span class="ic-l">${icon('info', 18)}</span><div class="tx"><span>${esc(t('Pide siempre consentimiento antes de transcribir a otras personas. Todo se procesa en este equipo.'))}</span></div></div></div>`;
-  },
   experimental(s) {
-    return ollamaNote() + '<div id="cleanup-host"></div>' + group(t('Reescribir texto seleccionado'), [
-      row(t('Reescribir con IA'), t('Seleccionas un texto en cualquier programa, pulsas una tecla y Pronto lo reescribe (más corto, más claro…). Necesita la IA local.'),
-        `<button class="btn btn-secondary btn-sm" data-act="open-transforms">${esc(t('Abrir Reescribir'))}</button>`),
+    return ollamaNote() + '<div id="cleanup-host"></div>' + group(t('Órdenes'), [
+      row(t('Órdenes sobre el texto seleccionado'), t('Seleccionas un texto en cualquier programa y Pronto lo cambia (más corto, más claro…), por voz o con una orden guardada. Necesita la IA local.'),
+        `<button class="btn btn-secondary btn-sm" data-act="open-transforms">${esc(t('Abrir Órdenes'))}</button>`),
     ].join('')) + group(t('IA local · Ollama'), [
       row(t('Modelo'), t('El modelo de Ollama con el que se reescribe el texto.'),
         `<input class="input" data-text="ollamaModel" list="ollama-models" value="${esc(s.ollamaModel)}" aria-label="${esc(t('Modelo'))}" autocomplete="off" spellcheck="false"><datalist id="ollama-models"></datalist>`),
@@ -293,11 +280,12 @@ const VIEWS = {
       row(t('Estado'), '<span id="oll-state" class="muted">—</span>', `<button class="btn btn-secondary btn-sm" data-act="ollama-check">${icon('refresh-cw', 14)}${esc(t('Comprobar'))}</button>`),
     ].join('')) + remoteOllamaNote(s.ollamaUrl);
   },
+  permisos() { return '<div id="perm-host"></div>'; },
   data(s) {
     const days = [0, 7, 30, 90, 180, 365].map((n) => ({ value: n, label: n === 0 ? t('Siempre') : t('{n} días', { n }) }));
     const audio = [0, 1, 7, 14, 30].map((n) => ({ value: n, label: n === 0 ? t('No guardar audio') : n === 1 ? t('1 día') : t('{n} días', { n }) }));
     return `<div class="aviso verde"><div class="in"><span class="ic-l">${icon('lock', 20)}</span>
-      <div class="tx"><b>${esc(t('Voz y texto, 100 % locales'))}</b><span>${esc(t('Tu voz, tus transcripciones, el diccionario y las notas viven solo en este equipo y nunca salen de él.'))}</span></div></div></div>` +
+      <div class="tx"><b>${esc(t('Voz y texto, 100 % locales'))}</b><span>${esc(t('Tu voz, tus transcripciones y tus palabras viven solo en este equipo y nunca salen de él.'))}</span></div></div></div>` +
       group(t('Historial'), [
         row(t('Conservar el historial'), s.historyRetentionDays ? t('Los dictados de más de {n} días se borran solos.', { n: s.historyRetentionDays }) : t('Se guardan todos tus dictados, en este PC.'), selectHtml('historyRetentionDays', days, s.historyRetentionDays, { label: t('Conservar el historial') })),
         row(t('Audio guardado'), t('Cuántos días se guarda la grabación de tu voz, para volver a escucharla o volver a pasarla a texto.'), selectHtml('keepAudioDays', audio, s.keepAudioDays, { label: t('Audio guardado') })),
@@ -307,8 +295,9 @@ const VIEWS = {
         row(t('Estado del motor'), esc(state.engine.error || t('Elige el motor y el modelo en Configuración → Reconocimiento de voz.')), `<span id="eng-chip">${engineChip()}</span>`),
       ].join('')) +
       group(t('Estadísticas de uso'), [
-        row(t('Enviar estadísticas de uso'), t('Una vez al día: palabras, tiempo de dictado, dictados, reuniones, versión y programa principal. Nunca lo que dices o escribes.'), switchHtml('usageStats', s.usageStats === true, t('Enviar estadísticas de uso'))),
-        ...(s.usageStats === true ? [row(t('Tu código de estadísticas'), t('Si quieres que borremos tus cifras, escribe a info@beltranlabs.es con este código.'), '<code id="uso-id"></code>')] : []),
+        // Encendidas de entrada (ADR 0002): `null` (aún sin tocar) cuenta como encendido.
+        row(t('Estadísticas de uso'), t('Manda cuántas palabras y dictados haces, qué funciones usas, la versión y el país. Nunca texto ni audio.'), switchHtml('usageStats', s.usageStats !== false, t('Enviar estadísticas de uso'))),
+        ...(s.usageStats !== false ? [row(t('Tu código de estadísticas'), t('Si quieres que borremos tus cifras, escribe a info@beltranlabs.es con este código.'), '<code id="uso-id"></code>')] : []),
       ].join('')) +
       group(t('Registro de errores'), [
         row(t('Registro de errores'), t('Si algo falla, Pronto lo apunta en un fichero de este equipo: fecha, versión y qué falló, sin tus dictados ni tus textos. No se envía a ningún sitio.'),
@@ -336,12 +325,12 @@ export function openSettings(tab = 'general', opts = {}) {
         <div class="set-foot"><span>${esc(versionLabel())}</span><span class="set-eng" title="${esc(t('Estado del motor'))}">${engineChip()}</span></div></nav>
       <section class="set-main">
         <header class="set-hd"><h2 id="set-title"></h2><button class="icon-btn" data-close aria-label="${esc(t('Cerrar'))}">${icon('x', 18)}</button></header>
-        <div class="set-scroll" id="set-body"></div></section></div>`,
-    onClose: () => { unsub(); if (offCleanup) offCleanup(); current = null; },
+        <div class="set-scroll" id="set-body" tabindex="0" aria-labelledby="set-title"></div></section></div>`,
+    onClose: () => { unsub(); if (offCleanup) offCleanup(); if (offPerm) offPerm(); current = null; },
   });
   const body = $('#set-body', ctl.el), title = $('#set-title', ctl.el);
   ctl.modal.setAttribute('aria-labelledby', 'set-title');
-  let active = tab, offAi = null, offCleanup = null;
+  let active = tab, offAi = null, offCleanup = null, offPerm = null;
 
   // Al retirar el permiso se borra el código: se enseña antes, porque sin él no se puede pedir que borremos lo ya enviado.
   async function changeUsage(enabled) {
@@ -371,7 +360,9 @@ export function openSettings(tab = 'general', opts = {}) {
       idx: a.closest('.srow') ? $$('.srow', body).indexOf(a.closest('.srow')) : -1,
     } : null;
     if (offCleanup) { offCleanup(); offCleanup = null; }
+    if (offPerm) { offPerm(); offPerm = null; }
     body.innerHTML = VIEWS[active](state.settings);
+    const ph = $('#perm-host', body); if (ph) offPerm = permisos.mount(ph, {}, { embedded: true });
     body.scrollTop = 0;
     const ch = $('#cleanup-host', body); if (ch) offCleanup = mountCleanup(ch, { aiCta: false });
     if (volver) {
@@ -382,9 +373,9 @@ export function openSettings(tab = 'general', opts = {}) {
       }
       if (d) { if (!d.matches('button,select,input,textarea')) d.tabIndex = -1; d.focus({ preventScroll: true }); }
     }
-    if (active === 'experimental' || active === 'meetings') ollamaCheck(false);
+    if (active === 'experimental') ollamaCheck(false);
     if (active === 'system') loadMonitors(body);
-    if (active === 'data' && state.settings.usageStats === true) invoke('usage_id').then((id) => { const c = $('#uso-id', body); if (c) c.textContent = id || ''; }).catch(() => {});
+    if (active === 'data' && state.settings.usageStats !== false) invoke('usage_id').then((id) => { const c = $('#uso-id', body); if (c) c.textContent = id || ''; }).catch(() => {});
     if (active === 'engine') loadAsr(body);
     if (offAi) offAi();
     offAi = aiMount(body, (kind) => { if (kind === 'ready') { ollamaCheck(false); if (offCleanup) offCleanup.recheck(); } });
@@ -399,7 +390,6 @@ export function openSettings(tab = 'general', opts = {}) {
     try { r = await invoke('ollama_status'); } catch (_) { r = { reachable: false, models: [] }; }
     const o = $('#oll-state', body);
     if (!o) return;
-    const note = $('#oll-meet-note', body); if (note) note.hidden = r.reachable;
     const dl = $('#ollama-models', body);
     if (dl) dl.innerHTML = (r.models || []).map((m) => `<option value="${esc(m)}">`).join('');
     const model = state.settings.ollamaModel;
@@ -460,14 +450,13 @@ export function openSettings(tab = 'general', opts = {}) {
     if (tb) { go(tb.dataset.stab); return; }
     const sw = e.target.closest('[data-switch]');
     if (sw) {
-      const k = sw.dataset.switch, v = !state.settings[k];
-      if (k === 'usageStats') { await changeUsage(v); return; }
+      const k = sw.dataset.switch;
+      if (k === 'usageStats') { await changeUsage(state.settings.usageStats === false); return; }
+      const v = !state.settings[k];
       sw.setAttribute('aria-checked', v);
       changeSetting(k, v);
       return;
     }
-    const au = e.target.closest('[data-auto]');
-    if (au) { changeSetting('meetingAuto', au.dataset.auto).then(() => { if (active === 'meetings') renderTab(); }); return; }
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
@@ -507,14 +496,6 @@ export function openSettings(tab = 'general', opts = {}) {
       } catch (er) { toast(errText(er), { kind: 'err' }); }
     }
     else if (act === 'update-install') installUpdate();
-    else if (act === 'capture-meeting') {
-      b.disabled = true; b.textContent = t('Pulsa una combinación…');
-      try {
-        const hk = await invoke('capture_hotkey');
-        if (hk && (hk.key || hk.ctrl || hk.alt || hk.shift || hk.win)) { await saveSettings({ hotkeyMeeting: hk }); toast(t('Tecla guardada')); }
-      } catch (er) { const m = errText(er); if (!/cancel/i.test(m)) toast(m, { kind: 'err' }); }
-      if (document.contains(b)) renderTab();
-    }
     else if (act === 'clear-history') {
       const ok = await confirmDialog({
         title: t('¿Borrar todo el historial?'),
@@ -600,8 +581,7 @@ function openShortcutsDialog(cur) {
       hint: () => t('También se activa tocando dos veces {keys}, la tecla de dictar.', { keys: keysHtml(state.settings.hotkeyHold) }) },
     { key: 'hotkeyPasteLast', title: t('Pegar la última transcripción'), desc: t('Vuelve a pegar tu último dictado en la app con foco.') },
     { key: 'hotkeyCopyLast', title: t('Copiar la última transcripción'), desc: t('Copia tu último dictado al portapapeles.') },
-    { key: 'hotkeyTransform', title: t('Reescribir texto seleccionado'), desc: t('Reescribe con la IA local el texto que tengas seleccionado (opcional).') },
-    { key: 'hotkeyMeeting', title: t('Grabar reunión'), desc: t('Empieza o termina la grabación de una reunión: tu micrófono y el sonido del ordenador.') },
+    { key: 'hotkeyTransform', title: t('Orden guardada'), desc: t('Aplica tu primera orden guardada al texto que tengas seleccionado (necesita la IA local).') },
     { fixed: 'Esc', title: t('Cancelar'), desc: t('Descarta el dictado en curso y las notificaciones.') },
   ];
   let capturing = null;
@@ -622,7 +602,7 @@ function openShortcutsDialog(cur) {
       return `<div class="sc-row ${isCap ? 'cap' : ''}"><div class="sc-t"><b>${esc(r.title)}</b><span>${esc(r.desc)}</span>${r.hint && !isCap ? `<em>${r.hint()}</em>` : ''}</div>
         <div class="sc-k">${keys}${r.fixed ? '' : `<button class="btn btn-secondary btn-sm" data-cap="${r.key}" aria-label="${esc(isCap ? t('Esc para cancelar') : t('Cambiar: {x}', { x: r.title }))}" ${capturing && !isCap ? 'disabled' : ''}>${esc(isCap ? t('Esc para cancelar') : t('Cambiar'))}</button>`}</div></div>`;
     }).join('');
-    const keys = ['hotkeyHold', 'hotkeyHandsFree', 'hotkeyPasteLast', 'hotkeyCopyLast', 'hotkeyTransform', 'hotkeyMeeting'];
+    const keys = ['hotkeyHold', 'hotkeyHandsFree', 'hotkeyPasteLast', 'hotkeyCopyLast', 'hotkeyTransform'];
     let dup = null;
     keys.forEach((a, i) => keys.slice(i + 1).forEach((b) => { if (sameHotkey(state.settings[a], state.settings[b])) dup = [a, b]; }));
     const w = $('#sc-warn', m.el);
@@ -690,7 +670,7 @@ async function openMicDialog(cur) {
 // Con Parakeet el idioma se detecta solo: decirlo sin que suene a que el ajuste «no sirve» (Rosario, 24-oct-2026:
 // «marco "Solo inglés", me lo guarda y me dice que no cambia nada»).
 // Marcos, después: «¿Qué es Whisper? ¿Lo tengo o no?». Sin nombres de motores: qué pasa en su PC ahora mismo.
-const langNote = () => ((state.settings.asrEngine || 'parakeet') === 'parakeet'
+const langNote = () => ((state.settings.asrEngine || 'whisper') === 'parakeet'
   ? t('No hace falta cambiar nada: Pronto ya distingue solo si hablas en español o en inglés.')
   : t('Pronto escuchará en el idioma que elijas aquí.'));
 

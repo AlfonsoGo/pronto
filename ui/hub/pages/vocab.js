@@ -16,13 +16,21 @@ import { pageHeader, tabsHtml, tabsKeys, emptyState, heroBanner, searchBtn, high
 export function makeVocabPage(cfg) {
   return {
     id: cfg.id,
-    mount(root) {
+    // `embedded`: dentro de una pestaña de Mis palabras (2.3.4). Sin título de página propio: una cabecera corta con el qué
+    // y el botón de agregar.
+    mount(root, ctx, { embedded = false } = {}) {
       let items = [], tab = 'all', sort = cfg.defaultSort, query = '', searchOpen = false, loaded = false;
       const selected = new Set();
       let alive = true;
 
-      root.innerHTML = `<div class="page-inner">
-        ${pageHeader(cfg.title, { actions: `<button class="btn btn-primary" data-act="add">${icon('plus', 16)}${esc(cfg.addLabel)}</button>` })}
+      const addBtn = `<button class="btn btn-primary" data-act="add">${icon('plus', 16)}${esc(cfg.addLabel)}</button>`;
+      const b = cfg.banner;
+      root.innerHTML = embedded
+        ? `<div class="ph ph-sub"><div class="ph-t"><h2 class="sec-t">${b.titleHtml}</h2><p class="psub">${b.body}</p>${b.extra || ''}</div>
+            <div class="ph-actions">${addBtn}</div></div>
+          <div id="v-tabs"></div><div id="v-bulk"></div><div id="v-list"></div>`
+        : `<div class="page-inner">
+        ${pageHeader(cfg.title, { actions: addBtn })}
         <div id="v-banner">${heroBanner({ ...cfg.banner, ctaAct: 'add', cls: 'hero-sm' })}</div>
         <div id="v-tabs"></div><div id="v-bulk"></div><div id="v-list"></div></div>`;
       const elTabs = $('#v-tabs', root), elBulk = $('#v-bulk', root), elList = $('#v-list', root);
@@ -119,7 +127,7 @@ export function makeVocabPage(cfg) {
 
       root.addEventListener('click', (e) => {
         const b = e.target.closest('[data-act],[data-tab]');
-        if (!b) return;
+        if (!b || !root.contains(b)) return;
         if (b.dataset.tab) { tab = b.dataset.tab; selected.clear(); renderAll(); return; }
         const act = b.dataset.act;
         const row = b.closest('.vrow');

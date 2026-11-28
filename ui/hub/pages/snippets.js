@@ -79,7 +79,7 @@ export default makeVocabPage({
   get banner() {
     return {
       titleHtml: t('Dices una frase y se escribe <em>un texto entero</em>.'),
-      body: t('Tu dirección, tu firma, tu teléfono, un correo que repites: guárdalo una vez y, al dictar, di la frase. Para que escriba bien un nombre, usa «Mis palabras».'),
+      body: t('Tu dirección, tu firma, tu teléfono, un correo que repites: guárdalo una vez y, al dictar, di la frase. Para que escriba bien un nombre, usa la pestaña «Palabras».'),
       deco: waveDeco(),
       extra: `<div class="hero-chips">${EXAMPLES().slice(0, 2).map((x, i) =>
         `<button class="chip" data-act="example" data-i="${i}">${icon('scissors', 14)}${esc(x.trigger)}</button>`).join('')}</div>`,
