@@ -694,10 +694,25 @@ fn rompedor_carga_guardar_dictado_con_100k_y_hub() {
     println!("FILAS {n} · purge_audio sola {purga:.1} ms");
     println!("GUARDAR (antes de pegar) sin hub: {}", resumen(&solo));
     println!("GUARDAR con hub: {} · hub (stats+insights+página) {}", resumen(&con), resumen(&hubv));
+    borrar_sus_wav(&db);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
-    if let Some(a) = crate::db::audio_dir() {
-        let _ = std::fs::remove_dir_all(a);
+}
+
+/// Borra los WAV de las filas de `db`, y solo esos. La carpeta de audio de pruebas es UNA por proceso
+/// y la comparten todos los tests que corren a la vez: borrarla entera se llevaba el audio de otro
+/// (`rompedor_base_nueva_reutiliza_nombres_de_wav` fallaba a veces con todo junto).
+fn borrar_sus_wav(db: &crate::db::Db) {
+    let filas: Vec<(i64, String)> = {
+        let conn = db.conn.lock();
+        let mut st = conn.prepare("SELECT id, created_at FROM history").unwrap();
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
+        v
+    };
+    for (id, ts) in filas {
+        if let Some(p) = crate::db::audio_path(id, &ts) {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -1178,11 +1193,9 @@ fn rompedor_carga_purga_masiva_y_dictado() {
     let vacia = ms(t);
     println!("FILAS {n} · PURGA de {borradas} audios caducados: {purga:.0} ms · purga sin nada que borrar: {vacia:.1} ms");
     println!("GUARDAR un dictado mientras tanto: {}", resumen(&v));
+    borrar_sus_wav(&db);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
-    if let Some(a) = crate::db::audio_dir() {
-        let _ = std::fs::remove_dir_all(a);
-    }
     // `save_settings` es un comando síncrono (hilo principal): la purga de `apply_settings` lo congela.
     assert!(purga < 500.0, "la purga de {borradas} audios tarda {purga:.0} ms en el hilo que la llama");
     assert!(pct(&v, 100.0) < 100.0, "un dictado esperó {:.0} ms a la purga para guardarse", pct(&v, 100.0));
