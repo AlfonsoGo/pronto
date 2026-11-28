@@ -35,10 +35,10 @@ test('04 disponibilidad: toda llamada de red (ureq) lleva timeout', () => {
   assert.deepEqual(sin, [], `Llamadas de red sin timeout:\n${sin.join('\n')}`);
 });
 
-test('04 disponibilidad: Ollama colgado o caído → se pega sin pulir dentro del plazo (Rust)', { timeout: 30 * 60_000 }, () => {
+test('04 disponibilidad: Ollama colgado o caído → se pega sin pulir dentro del plazo; Whisper que no puede → Parakeet (Rust)', { timeout: 30 * 60_000 }, () => {
   const r = cargoTest('nsn_disponibilidad');
   exigirCargoVerde(assert, r, 'nsn_disponibilidad');
-  for (const t of ['ollama_que_no_responde_pega_sin_pulir_en_plazo', 'ollama_caido_pega_sin_pulir_al_momento', 'estado_de_ollama_no_cuelga']) {
+  for (const t of ['ollama_que_no_responde_pega_sin_pulir_en_plazo', 'ollama_caido_pega_sin_pulir_al_momento', 'estado_de_ollama_no_cuelga', 'whisper_que_no_puede_cae_a_parakeet']) {
     assert.match(r.salida, new RegExp(`nsn_disponibilidad_${t} \\.\\.\\. ok`), `no se ejecutó nsn_disponibilidad_${t}`);
   }
 });

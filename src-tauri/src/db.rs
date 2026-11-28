@@ -1606,6 +1606,8 @@ impl Db {
     // ------------------------------------------------------------ ajustes
 
     /// Lee los ajustes; migra las filas antiguas (`removeFillers`/`backtrack` -> `cleanupLevel`).
+    /// Ajustes guardados. Lo que no estaba guardado toma su valor de fábrica, salvo el motor de voz: de
+    /// fábrica es Whisper desde la 2.3.4, pero quien instaló antes sin elegir sigue en Parakeet.
     pub fn load_settings(&self) -> Settings {
         let json: Option<String> = self
             .conn
@@ -1621,6 +1623,9 @@ impl Db {
         }
         // Un modelo de Whisper que ya no existe (large-v3 y large-v3-turbo, quitados en BELTR-PRT-12)
         // pasa al de fábrica (medium).
+        if value.get("asrEngine").is_none() {
+            settings.asr_engine = "parakeet".into();
+        }
         if !crate::whisper::MODELS.iter().any(|m| m.id == settings.whisper_model) {
             settings.whisper_model = crate::whisper::DEFAULT_MODEL.into();
         }
@@ -2528,6 +2533,23 @@ mod tests {
         // Con menos días que 7, manda lo que eligió el usuario.
         assert_eq!(db.purge_audio(3).unwrap(), 1);
         remove_audio_file((normal.id, viejo));
+    }
+
+    /// 2.3.4: Whisper es el motor de fábrica de una instalación nueva; quien ya tenía ajustes guardados sin
+    /// motor elegido (de antes de Whisper) sigue en Parakeet, y lo elegido se respeta.
+    #[test]
+    fn motor_de_fabrica_whisper_sin_cambiar_lo_guardado() {
+        assert_eq!(Db::open_memory().unwrap().load_settings().asr_engine, "whisper");
+        assert!(!Db::open_memory().unwrap().load_settings().ai_polish, "el pulido va apagado de entrada");
+        let db = Db::open_memory().unwrap();
+        db.conn.lock().execute("INSERT INTO settings (id, json) VALUES (1, ?1)", params![r#"{"sounds":false}"#]).unwrap();
+        let s = db.load_settings();
+        assert_eq!((s.asr_engine.as_str(), s.sounds), ("parakeet", false));
+        for motor in ["parakeet", "whisper"] {
+            let db = Db::open_memory().unwrap();
+            db.save_settings(&Settings { asr_engine: motor.into(), ..Settings::default() }).unwrap();
+            assert_eq!(db.load_settings().asr_engine, motor);
+        }
     }
 
     /// WAV de antes de la 2.2.x (`{id}.wav`): se usa solo si se escribió cuando se creó ese dictado;

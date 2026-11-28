@@ -176,7 +176,8 @@ pub struct Settings {
     pub language: String,
     pub app_language: String,
     pub model_dir: String,
-    /// Motor de voz: `parakeet` (de fábrica, cualquier PC) o `whisper` (más preciso, con GPU).
+    /// Motor de voz: `whisper` (de fábrica desde la 2.3.4, más preciso, con GPU) o `parakeet` (cualquier PC;
+    /// también el de reserva si Whisper no puede).
     pub asr_engine: String,
     /// Modelo de Whisper (id de `whisper::MODELS`) cuando `asr_engine` es `whisper`.
     pub whisper_model: String,
@@ -253,7 +254,10 @@ impl Default for Settings {
             language: "auto".into(),
             app_language: "es".into(),
             model_dir,
-            asr_engine: "parakeet".into(),
+            // Whisper de fábrica desde la 2.3.4 (instalaciones nuevas; `Db::load_settings` deja en Parakeet a
+            // quien ya tenía ajustes). Sin modelo descargado, sin GPU o sin AVX2, se carga Parakeet
+            // (`asr::create_any`): el dictado sigue (regla 4).
+            asr_engine: "whisper".into(),
             whisper_model: crate::whisper::DEFAULT_MODEL.into(),
             launch_at_login: false,
             show_flow_bar: true,

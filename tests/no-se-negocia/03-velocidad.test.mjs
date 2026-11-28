@@ -77,3 +77,21 @@ test(`03 velocidad: con texto en vivo, de soltar a texto ≤ ${LINEA_BASE_MS} ms
   assert.equal(iguales, total, `con texto en vivo, el texto final del dictado cambia:\n  sin texto en vivo: ${linea('NSN_TEXTO_ENTERO')}\n  con texto en vivo: ${linea('NSN_TEXTO_VIVO')}`);
   assert.ok(mediana(peor) <= LINEA_BASE_MS * MARGEN, `con texto en vivo, de soltar a texto tarda ${mediana(peor).toFixed(0)} ms (peor caso, p50), más que ${(LINEA_BASE_MS * MARGEN).toFixed(0)} ms`);
 });
+
+// Whisper es el motor de fábrica desde la 2.3.4 (instalaciones nuevas con GPU y el modelo descargado; si
+// no, Parakeet, medido arriba). El mismo límite, por el camino del dictado (`state::transcribe_heard`).
+// Medido el 28-nov-2026 en el PC de Txonso (RTX 4070 Ti), 10 transcripciones por tanda: p50 381 ms con la
+// GPU libre; 611-948 ms con un juego usando la GPU (58-93 %) y otros 4 ayudantes compilando. Modelo:
+// %APPDATA%\Pronto2\models\whisper\ggml-medium-q5_0.bin (solo lectura). Sin modelo, se salta.
+const WHISPER = join(process.env.APPDATA ?? '', 'Pronto2', 'models', 'whisper', 'ggml-medium-q5_0.bin');
+test(`03 velocidad: transcribir ~15 s con Whisper medium (motor de fábrica) ≤ ${LINEA_BASE_MS} ms × ${MARGEN} (p50 de 5)`, { skip: !existsSync(WHISPER) && `no está el modelo de Whisper en ${WHISPER}`, timeout: 30 * 60_000 }, (t) => {
+  assert.ok(asegurarWav(), `no hay audio de prueba en ${WAV} y no se pudo generar`);
+  const r = cargoTest('nsn_velocidad_whisper', { env: { PRONTO_NSN_WAV: WAV, PRONTO_NSN_WHISPER: 'medium', PRONTO_NSN_RUNS: '5' } });
+  exigirCargoVerde(assert, r, 'nsn_velocidad_whisper');
+  assert.ok(!r.salida.includes('NSN_OMITIDO'), 'el test de Rust no midió (faltan variables)');
+  const asr = (r.salida.match(/^NSN_TRANSCRIPCION_MS=(.*)$/m) ?? [])[1].split(',').map(Number);
+  assert.equal(asr.length, 5, 'se esperaban 5 medidas');
+  const p50 = mediana(asr);
+  t.diagnostic(`Whisper medium: ${asr.join(', ')} ms → p50 ${p50.toFixed(0)} ms (límite ${(LINEA_BASE_MS * MARGEN).toFixed(0)})`);
+  assert.ok(p50 <= LINEA_BASE_MS * MARGEN, `Whisper tarda ${p50.toFixed(0)} ms (p50) en 15 s, más que ${(LINEA_BASE_MS * MARGEN).toFixed(0)} ms`);
+});

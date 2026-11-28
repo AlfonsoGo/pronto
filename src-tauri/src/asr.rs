@@ -1098,6 +1098,55 @@ mod nsn_velocidad {
         println!("NSN_TEXTO={last}");
         assert!(last.split_whitespace().count() >= 10, "la transcripción salió casi vacía: {last:?}");
     }
+
+    /// Regla 4 con Whisper de fábrica (2.3.4): si Whisper no puede (modelo sin descargar; sin GPU o sin
+    /// AVX2 da el mismo `Err` en `availability`), se carga Parakeet y el dictado sigue. Necesita el modelo
+    /// de Parakeet (`PRONTO_NSN_MODELO` o `%APPDATA%\Pronto2\models\parakeet`, solo lectura).
+    #[test]
+    fn nsn_disponibilidad_whisper_que_no_puede_cae_a_parakeet() {
+        let dir = std::env::var("PRONTO_NSN_MODELO").ok().map(std::path::PathBuf::from).or_else(|| dirs::data_dir().map(|d| d.join("Pronto2").join("models").join("parakeet")));
+        let Some(dir) = dir.filter(|d| d.join("tokens.txt").is_file()) else {
+            println!("NSN_OMITIDO: no está el modelo de Parakeet");
+            return;
+        };
+        // Un Whisper que no está descargado en este PC (si lo estuviera, no hay nada que probar).
+        let Some(falta) = crate::whisper::MODELS.iter().find(|m| !m.present()) else {
+            println!("NSN_OMITIDO: todos los Whisper están descargados");
+            return;
+        };
+        let choice = Choice { kind: "whisper".into(), model: falta.id.into(), language: "auto".into() };
+        let r = create_any(&choice, &dir.to_string_lossy()).expect("sin Whisper, Parakeet tiene que cargar");
+        assert!(matches!(r, Recognizer::Parakeet(_)), "no cayó a Parakeet");
+        assert_eq!(Choice::from_settings(&crate::models::Settings::default()).kind, "whisper", "Whisper es el de fábrica");
+    }
+
+    /// Regla 3 con Whisper (2.3.4: ¿puede ser el motor de fábrica?). Con `PRONTO_NSN_WAV` y
+    /// `PRONTO_NSN_WHISPER=<id>` (p. ej. `medium`; modelo en `%APPDATA%\Pronto2\models\whisper`, solo
+    /// lectura) mide lo mismo que el de Parakeet, por el camino del dictado (`state::transcribe_heard`).
+    #[test]
+    fn nsn_velocidad_whisper_dictado_15s() {
+        let (Ok(wav), Ok(id)) = (std::env::var("PRONTO_NSN_WAV"), std::env::var("PRONTO_NSN_WHISPER")) else {
+            println!("NSN_OMITIDO: faltan PRONTO_NSN_WAV y PRONTO_NSN_WHISPER");
+            return;
+        };
+        let runs: usize = std::env::var("PRONTO_NSN_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+        let samples = crate::audio::decode_wav(&std::fs::read(&wav).expect("leer el WAV")).expect("WAV PCM16 mono 16 kHz");
+        println!("NSN_AUDIO_S={:.2}", samples.len() as f64 / SAMPLE_RATE as f64);
+        println!("NSN_GPU={:?}", crate::whisper::gpu());
+        let engine = Engine::load_whisper_model_for_tests(&id, "auto").expect("cargar Whisper");
+        let _ = crate::state::transcribe_heard(&engine, &[], &samples, false).expect("transcribir");
+        let mut asr = Vec::new();
+        let mut last = String::new();
+        for _ in 0..runs {
+            let t0 = Instant::now();
+            let (_, oido, _) = crate::state::transcribe_heard(&engine, &[], &samples, false).expect("transcribir");
+            asr.push(t0.elapsed().as_secs_f64() * 1000.0);
+            last = oido;
+        }
+        println!("NSN_TRANSCRIPCION_MS={}", asr.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(","));
+        println!("NSN_TEXTO={last}");
+        assert!(last.split_whitespace().count() >= 10, "la transcripción salió casi vacía: {last:?}");
+    }
 }
 
 #[cfg(test)]
