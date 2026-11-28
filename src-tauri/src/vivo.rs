@@ -76,6 +76,29 @@ pub fn callado(samples: &[f32]) -> bool {
     samples.iter().all(|s| s.abs() < PICO_MUDO)
 }
 
+/// Umbral de voz de [`sin_voz`]: 4 veces el ruido de fondo, entre 0,0008 y 0,004 (`SUELO_VOZ`).
+const SIN_VOZ_FACTOR: f32 = 4.0;
+const SIN_VOZ_MINIMO: f32 = 0.0008;
+
+/// ¿Grabación sin voz (dictado vacío, 2.3.4)? Sí si menos de `VOZ_MINIMA` tramos de 20 ms (160 ms)
+/// pasan el umbral de voz: 4 veces el ruido de fondo (el rms del tramo en el percentil 10, que en un
+/// dictado es la pausa de antes de hablar), sin bajar de 0,0008 ni pedir más de 0,004 (`SUELO_VOZ`,
+/// para salas ruidosas). Medido el 28-nov-2026 con los 75 WAV de la copia de pruebas: los 5 sin voz de
+/// verdad (pico 0,002-0,008, entre ellos el de `sin-voz.txt`) dan 0-1 tramos; los 59 con texto, 18 o
+/// más; los 11 vacíos con voz que el motor no entendió (PRT-30), 21 o más, y siguen siendo voz. Es más
+/// estricto que «micro mudo» (`PICO_MUDO`): todo lo que no es «sin voz» es voz para la regla 5.
+pub fn sin_voz(samples: &[f32]) -> bool {
+    let niveles: Vec<f32> = samples.chunks_exact(FRAME).map(rms).collect();
+    if niveles.len() < VOZ_MINIMA {
+        return true;
+    }
+    let mut orden = niveles.clone();
+    orden.sort_by(|a, b| a.total_cmp(b));
+    let suelo = orden[orden.len() / 10];
+    let umbral = (suelo * SIN_VOZ_FACTOR).clamp(SIN_VOZ_MINIMO, SUELO_VOZ);
+    niveles.iter().filter(|l| **l > umbral).count() < VOZ_MINIMA
+}
+
 /// Decide dónde se fija el texto. Lleva la cuenta de lo fijado (en muestras a 16 kHz desde el principio
 /// de la grabación) y del ruido de fondo, que aprende de los tramos sin voz como `segment.rs`.
 #[derive(Debug, Clone)]
