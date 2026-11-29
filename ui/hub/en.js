@@ -664,4 +664,12 @@ export default {
   'Escribe qué tiene que hacer con el texto.': 'Write what it should do with the text.',
   'Sirve para pulir tus dictados, para los perfiles y para las órdenes.': 'It polishes your dictations and powers profiles and commands.',
   'Pule tus dictados, aplica tus perfiles y hace las órdenes, todo en tu PC.': 'Polishes your dictations, applies your profiles and runs your commands, all on your PC.',
+  // guía de la Orden por voz (2.3.4)
+  'Cómo usar la Orden por voz': 'How to use voice commands',
+  'Selecciona el texto que quieres cambiar, en cualquier app.': 'Select the text you want to change, in any app.',
+  'Mantén {k} y di qué quieres. Puedes dar contexto: «esto va para mi jefe, que suene seguro».': 'Hold {k} and say what you want. You can add context: “this is for my boss, make it sound confident”.',
+  'Mira el resultado en la barra de Pronto. Enter lo pega en lugar de tu texto; Esc lo descarta.': 'Check the result in the Pronto bar. Enter pastes it over your text; Esc discards it.',
+  'Formato': 'Format', 'Tono': 'Tone', 'Forma': 'Shape', 'Idioma': 'Language', 'Responder': 'Reply',
+  'Lo de formato lo hace Pronto al momento; lo demás, la IA local. Si la IA mete un nombre o una cifra que no estaba, te avisa antes de pegar.': 'Formatting is done instantly by Pronto; the rest by the local AI. If the AI adds a name or a number that was not there, you are warned before pasting.',
+  'Para que un nombre salga siempre bien escrito (Rosqui, Txonso…), añádelo en Mis palabras: es más fiable que pedirlo con una orden.': 'To always get a name right (Rosqui, Txonso…), add it in My words: it is more reliable than asking with a command.',
 };

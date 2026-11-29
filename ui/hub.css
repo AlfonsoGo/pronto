@@ -701,6 +701,15 @@ mark{background:rgba(139,92,246,.35);color:inherit;border-radius:4px;padding:0 2
 .vc-t p{margin:var(--s1) 0 0;font-size:14px;line-height:1.55;color:var(--tinta-2);max-width:68ch}
 .vc-t p.muted{color:var(--apagado);font-size:13px}
 .vc-c{padding-top:var(--s1)}
+.vc-guia{margin-bottom:var(--s4)}
+.vc-guia>.in{padding:var(--s4)}
+.vc-guia .sec-t{margin:0 0 var(--s2)}
+.vg-pasos{margin:0 0 var(--s3);padding-left:var(--s4);font-size:14px;line-height:1.55;color:var(--tinta-2)}
+.vg-pasos li+li{margin-top:var(--s1)}
+.vg-grupos{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:var(--s3);margin-bottom:var(--s3)}
+.vg-g b{display:block;font-size:13px;margin-bottom:var(--s1)}
+.vg-g ul{margin:0;padding:0;list-style:none;font-size:13px;line-height:1.6;color:var(--tinta-2)}
+.vc-guia p.muted{margin:var(--s1) 0 0}
 .tr-lead{margin:0 0 var(--s3)}
 
 /* Permisos del Mac dentro de Configuración (2.3.4) */

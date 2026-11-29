@@ -51,6 +51,29 @@ export default {
       return `<div class="ollama-ok"><span class="badge ok"><i class="dot"></i>${esc(t('Ollama listo'))} · ${esc(model)}</span></div>`;
     }
 
+    // Guía de la Orden por voz (2.3.4, a petición de Txonso): cómo se usa y qué se le puede pedir.
+    function guiaHtml() {
+      const pasos = [
+        t('Selecciona el texto que quieres cambiar, en cualquier app.'),
+        t('Mantén {k} y di qué quieres. Puedes dar contexto: «esto va para mi jefe, que suene seguro».', { k: keysHtml(state.settings.hotkeyHold) }),
+        t('Mira el resultado en la barra de Pronto. Enter lo pega en lugar de tu texto; Esc lo descarta.'),
+      ];
+      const grupos = [
+        [t('Formato'), ['«ponlo entre comillas»', '«en mayúsculas»', '«ponlo en pregunta»', '«entre paréntesis»']],
+        [t('Tono'), ['«más formal»', '«más cercano»', '«que suene seguro»', '«corrige las faltas»']],
+        [t('Forma'), ['«hazlo una lista»', '«más corto»', '«resúmelo en una frase»']],
+        [t('Idioma'), ['«tradúcelo al inglés»', '«pásalo al catalán»']],
+        [t('Responder'), ['«contéstale que mañana no puedo»', '«escribe una respuesta amable»']],
+      ];
+      return `<section class="tarj vc-guia" aria-labelledby="vg-h"><div class="in">
+        <h2 id="vg-h" class="sec-t">${esc(t('Cómo usar la Orden por voz'))}</h2>
+        <ol class="vg-pasos">${pasos.map((p) => `<li>${p}</li>`).join('')}</ol>
+        <div class="vg-grupos">${grupos.map(([g, xs]) => `<div class="vg-g"><b>${esc(g)}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')}</div>
+        <p class="muted sm">${esc(t('Lo de formato lo hace Pronto al momento; lo demás, la IA local. Si la IA mete un nombre o una cifra que no estaba, te avisa antes de pegar.'))}</p>
+        <p class="muted sm">${esc(t('Para que un nombre salga siempre bien escrito (Rosqui, Txonso…), añádelo en Mis palabras: es más fiable que pedirlo con una orden.'))}</p>
+      </div></section>`;
+    }
+
     function renderList() {
       const sub = SUB();
       const vc = state.settings.voiceCommand !== false;
@@ -63,6 +86,7 @@ export default {
             <p>${t('Selecciona un texto, pulsa el atajo de dictar ({k}) y di qué hacer con él. Pronto te enseña el resultado y solo lo pega si pulsas Enter.', { k: keysHtml(state.settings.hotkeyHold) })}</p>
             <p class="muted sm">${esc(t('Por ejemplo: «más formal», «hazlo una lista», «tradúcelo al inglés». Sin texto seleccionado, el atajo dicta como siempre.'))}</p></div>
           <div class="vc-c">${switchHtml('voiceCommand', vc, t('Orden por voz'))}</div></div></section>
+        ${guiaHtml()}
         <div id="tr-ollama">${ollamaBanner()}</div>
         <h2 class="sec-t">${esc(t('Órdenes guardadas'))}</h2>
         <p class="muted sm tr-lead">${esc(t('Una orden que usas a menudo, con su propio atajo: seleccionas el texto, pulsas el atajo y listo.'))}</p>
