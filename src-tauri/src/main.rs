@@ -183,7 +183,6 @@ fn main() {
             commands::get_history_audio,
             commands::toggle_word_star,
             commands::add_word_variant,
-            commands::guardar_palabra_orden,
             commands::delete_word_variant,
             commands::add_word_sample,
             commands::delete_word_sample,

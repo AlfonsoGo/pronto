@@ -60,7 +60,6 @@ export default {
       ];
       const grupos = [
         [t('Formato'), ['«ponlo entre comillas»', '«en mayúsculas»', '«ponlo en pregunta»', '«entre paréntesis»']],
-        [t('Letras'), ['«cambia la k por la q»', '«escríbelo con R y con Q»', '«le falta una h»', '«ponle tilde en la o»']],
         [t('Tono'), ['«más formal»', '«más cercano»', '«que suene seguro»', '«corrige las faltas»']],
         [t('Forma'), ['«hazlo una lista»', '«más corto»', '«resúmelo en una frase»']],
         [t('Idioma'), ['«tradúcelo al inglés»', '«pásalo al catalán»']],
@@ -70,8 +69,8 @@ export default {
         <h2 id="vg-h" class="sec-t">${esc(t('Cómo usar la Orden por voz'))}</h2>
         <ol class="vg-pasos">${pasos.map((p) => `<li>${p}</li>`).join('')}</ol>
         <div class="vg-grupos">${grupos.map(([g, xs]) => `<div class="vg-g"><b>${esc(g)}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')}</div>
-        <p class="muted sm">${esc(t('Lo de formato y letras lo hace Pronto al momento; lo demás, la IA local. Si la IA mete un nombre o una cifra que no estaba, te avisa antes de pegar.'))}</p>
-        <p class="muted sm">${esc(t('Si corriges cómo se escribe una palabra (Roski → Rosqui), la barra te ofrece guardarla en Mis palabras para que el dictado ya la escriba bien.'))}</p>
+        <p class="muted sm">${esc(t('Lo de formato lo hace Pronto al momento; lo demás, la IA local. Si la IA mete un nombre o una cifra que no estaba, te avisa antes de pegar.'))}</p>
+        <p class="muted sm">${esc(t('Para que un nombre salga siempre bien escrito (Rosqui, Txonso…), añádelo en Mis palabras: es más fiable que pedirlo con una orden.'))}</p>
       </div></section>`;
     }
 
