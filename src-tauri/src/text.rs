@@ -204,11 +204,46 @@ fn collapse_repeats(text: &str) -> (String, usize) {
     let mut out: Vec<String> = Vec::new();
     let mut count = 0;
     let core = |t: &str| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    for tok in text.split_whitespace() {
+    // Pausa de titubeo que escribe el motor («un... un resumen», «haz un… haz un resumen»): no cierra frase.
+    let titubeo = |t: &str| t.ends_with("...") || t.ends_with('…') || t.ends_with('-') || t.ends_with('—');
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i < toks.len() {
+        let tok = toks[i];
+        // «me haces un... me haces un resumen»: la frase de 2 a 5 palabras que se vuelve a empezar tras la
+        // pausa se queda una vez (Txonso, 29-nov). Se conserva la segunda, con la mayúscula de la primera.
+        let mut rehecha = false;
+        for k in (2..=5).rev() {
+            if out.len() < k || i + k > toks.len() || !out.last().is_some_and(|t| titubeo(t)) {
+                continue;
+            }
+            let a: Vec<String> = out[out.len() - k..].iter().map(|t| core(t)).collect();
+            let b: Vec<String> = toks[i..i + k].iter().map(|t| core(t)).collect();
+            let sin_cierre = out[out.len() - k..out.len() - 1].iter().all(|t| !t.ends_with(['.', '?', '!', '…', ':', ';']));
+            if a == b && a.iter().all(|w| !w.is_empty()) && sin_cierre && !REPEAT_OK.contains(&a[0].as_str()) {
+                let mayus = out[out.len() - k].chars().next().is_some_and(char::is_uppercase);
+                out.truncate(out.len() - k);
+                for (j, t) in toks[i..i + k].iter().enumerate() {
+                    let mut cs = t.chars();
+                    out.push(match cs.next() {
+                        Some(p) if j == 0 && mayus => p.to_uppercase().chain(cs).collect(),
+                        _ => t.to_string(),
+                    });
+                }
+                count += 1;
+                i += k;
+                rehecha = true;
+                break;
+            }
+        }
+        if rehecha {
+            continue;
+        }
+        i += 1;
         if let Some(prev) = out.last_mut() {
             let (pc, tc) = (core(prev), core(tok));
-            // La primera no puede cerrar frase («Vale. Vale» son dos frases).
-            let prev_ok = prev.ends_with(',') || prev.chars().last().is_some_and(|c| c.is_alphanumeric());
+            // La primera no puede cerrar frase («Vale. Vale» son dos frases); una pausa de titubeo, sí vale.
+            let prev_ok = prev.ends_with(',') || prev.chars().last().is_some_and(|c| c.is_alphanumeric()) || titubeo(prev);
             if !tc.is_empty()
                 && pc == tc
                 && prev_ok
@@ -1999,6 +2034,14 @@ mod tests {
         assert_eq!(collapse_repeats("es que, que no").0, "es que no");
         assert_eq!(collapse_repeats("muy muy bueno").0, "muy muy bueno");
         assert_eq!(collapse_repeats("Vale. Vale").0, "Vale. Vale");
+        // Titubeo con pausa (Txonso, 29-nov): «me haces un... un resumen».
+        assert_eq!(collapse_repeats("me haces un... un resumen").0, "me haces un resumen");
+        assert_eq!(collapse_repeats("me haces un… un resumen").0, "me haces un resumen");
+        assert_eq!(collapse_repeats("Haz un... haz un resumen de esto").0, "Haz un resumen de esto");
+        assert_eq!(collapse_repeats("dime las cosas que... dime las cosas que cambiamos").0, "dime las cosas que cambiamos");
+        assert_eq!(collapse_repeats("No sé... no sé").0, "No sé... no sé", "«no» se repite a propósito");
+        assert_eq!(collapse_repeats("Eso es. Es lo que hay").0, "Eso es. Es lo que hay");
+        assert_eq!(collapse_repeats("hola... qué tal").0, "hola... qué tal");
         let o = Options { cleanup: CleanupLevel::Medium, press_enter: false, tone: Tone::Casual, words: &[], snippets: &[] };
         // Retroceso quitado por Txonso el 23-oct-2026: la tubería ya no borra lo que se corrige.
         assert_eq!(process("Hola. Quedamos el lunes. No, mejor el martes", &o).text, "Hola. Quedamos el lunes. No, mejor el martes");

@@ -415,6 +415,12 @@ pub fn add_word_variant(st: St, word_id: i64, heard: String) -> Result<WordVaria
     st.db.add_word_variant(word_id, &heard).map_err(err)
 }
 
+/// Flow bar: guarda en el diccionario la palabra que corrigió una Orden por voz («Roski» → «Rosqui»).
+#[tauri::command]
+pub fn guardar_palabra_orden(st: St, word: String, heard: String) -> Result<Word, String> {
+    state::guardar_palabra(&st.db, &word, &heard).map_err(err)
+}
+
 #[tauri::command]
 pub fn delete_word_variant(st: St, id: i64) -> Result<(), String> {
     st.db.delete_word_variant(id).map_err(err)

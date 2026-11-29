@@ -724,7 +724,7 @@ impl Controller {
             PreviewOutcome::Ignore => false,
             PreviewOutcome::WrongWindow => {
                 if let Some(r) = self.preview.ready.as_ref() {
-                    emit_preview(&self.app, r, Some("Vuelve a la ventana donde seleccionaste el texto para pegarlo"));
+                    emit_preview(&self.app, &self.st.db, r, Some("Vuelve a la ventana donde seleccionaste el texto para pegarlo"));
                 }
                 false
             }
@@ -752,7 +752,7 @@ impl Controller {
     fn open_preview(&mut self, ready: Ready) {
         inject::restore_pending();
         hotkey::set_preview(Some(ready.target));
-        emit_preview(&self.app, &ready, None);
+        emit_preview(&self.app, &self.st.db, &ready, None);
         self.preview.open(ready, Instant::now());
         self.phase = Phase::Preview;
         emit_state(&self.app, "preview", None);
@@ -1833,15 +1833,44 @@ fn preview_warning(guard: &str) -> String {
 
 /// Manda a la Flow bar el resultado del Transform (texto escapado allí con `textContent`), su aviso y,
 /// si hace falta, una nota («vuelve a la ventana…»).
-fn emit_preview(app: &AppHandle, ready: &Ready, notice: Option<&str>) {
+fn emit_preview(app: &AppHandle, db: &Db, ready: &Ready, notice: Option<&str>) {
+    let palabra = palabra_para_guardar(db, ready).map(|(oida, buena)| serde_json::json!({ "heard": oida, "word": buena }));
     let payload = serde_json::json!({
         "text": ready.text,
         "warning": ready.warning,
         "name": ready.transform,
         "timeoutMs": PREVIEW_TIMEOUT.as_millis() as u64,
         "notice": notice,
+        "palabra": palabra,
     });
     let _ = app.emit_to("flowbar", "transform://preview", payload);
+}
+
+/// Una Orden por voz que solo corrigió cómo se escribe una palabra («Roski» → «Rosqui»): la Flow bar
+/// ofrece guardarla en el diccionario (petición de Txonso, 29-nov), salvo que ya esté guardada así.
+fn palabra_para_guardar(db: &Db, ready: &Ready) -> Option<(String, String)> {
+    if !ready.transform.starts_with("Orden por voz") {
+        return None;
+    }
+    let (oida, buena) = orden::palabra_corregida(&ready.selected, &ready.text)?;
+    let ya = db.list_words().unwrap_or_default().iter().any(|w| {
+        w.word.to_lowercase() == buena.to_lowercase() && w.variants.iter().any(|v| v.heard.to_lowercase() == oida.to_lowercase())
+    });
+    (!ya).then_some((oida, buena))
+}
+
+/// Botón «Guardar en el diccionario» de la Flow bar: la palabra buena, con lo que se había escrito como
+/// variante (así el dictado la escribe bien la próxima vez). Si la palabra ya estaba, solo suma la variante.
+pub(crate) fn guardar_palabra(db: &Db, palabra: &str, oida: &str) -> anyhow::Result<crate::models::Word> {
+    let (palabra, oida) = (palabra.trim(), oida.trim());
+    if palabra.is_empty() || oida.is_empty() || palabra.to_lowercase() == oida.to_lowercase() {
+        anyhow::bail!("No hay palabra que guardar");
+    }
+    if let Some(w) = db.list_words()?.into_iter().find(|w| w.word.to_lowercase() == palabra.to_lowercase()) {
+        db.add_word_variant(w.id, oida)?;
+        return db.list_words()?.into_iter().find(|x| x.id == w.id).ok_or_else(|| anyhow::anyhow!("Esa palabra ya no está en el diccionario"));
+    }
+    db.add_word_with_samples(palabra, None, &[oida.to_string()], &[])
 }
 
 /// Enter en la vista previa: historial (antes de pegar, como un dictado) y pegado de `ready.text`,
@@ -2456,6 +2485,29 @@ mod vista_previa {
             target: DESTINO,
             warning: warning.map(String::from),
         }
+    }
+
+    /// 29-nov (Txonso): tras corregir «Roski» → «Rosqui» con una orden, la Flow bar ofrece guardarla en el
+    /// diccionario; una vez guardada, ya no lo ofrece. Un Transform o un cambio de palabra no lo ofrecen.
+    #[test]
+    fn la_orden_que_corrige_una_palabra_ofrece_guardarla() {
+        let db = Db::open_memory().unwrap();
+        let orden = Ready { text: "Mañana viene Rosqui".into(), selected: "Mañana viene Roski".into(), transform: nombre_orden("cambia la k por la q"), ..ready(None) };
+        assert_eq!(palabra_para_guardar(&db, &orden), Some(("Roski".into(), "Rosqui".into())));
+        assert_eq!(palabra_para_guardar(&db, &ready(None)), None, "un Transform no lo ofrece");
+        let otra = Ready { text: "Nos vemos el viernes".into(), selected: "Nos vemos el jueves".into(), ..orden.clone() };
+        assert_eq!(palabra_para_guardar(&db, &otra), None, "«jueves» por «viernes» no es corregir cómo se escribe");
+        let w = guardar_palabra(&db, "Rosqui", "Roski").unwrap();
+        assert_eq!(w.word, "Rosqui");
+        assert!(w.variants.len() == 1 && w.variants[0].heard.to_lowercase() == "roski", "{:?}", w.variants);
+        assert_eq!(palabra_para_guardar(&db, &orden), None, "ya está guardada");
+        // La segunda vez con otra forma, la misma palabra con una variante más (no otra fila).
+        let w2 = guardar_palabra(&db, "rosqui", "Rosky").unwrap();
+        assert_eq!((w2.id, w2.variants.len()), (w.id, 2));
+        assert_eq!(db.list_words().unwrap().len(), 1);
+        // Y el dictado ya la escribe bien.
+        assert_eq!(text::apply_dictionary("Mañana viene Roski a casa", &db.list_words().unwrap()), "Mañana viene Rosqui a casa");
+        assert!(guardar_palabra(&db, "", "Roski").is_err() && guardar_palabra(&db, "Rosqui", "rosqui").is_err());
     }
 
     fn abierta(t0: Instant) -> PreviewBox {

@@ -469,6 +469,16 @@ kbd {
   scrollbar-width: thin; scrollbar-color: rgba(167, 139, 250, .45) transparent;
 }
 .pv-note { font-size: 11.5px; line-height: 15px; font-weight: 600; color: var(--violeta-suave); padding-left: 2px; }
+.pv-dicc {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; height: 26px; padding: 0 11px; border-radius: 13px;
+  border: 1px solid rgba(167, 139, 250, .5); background: rgba(139, 92, 246, .18); color: var(--tinta);
+  font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; overflow: hidden;
+  transition: all .1s var(--ease);
+}
+.pv-dicc span { overflow: hidden; text-overflow: ellipsis; }
+.pv-dicc svg { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--violeta-suave); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pv-dicc:hover { background: rgba(139, 92, 246, .34); }
 .pv-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pv-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: var(--apagado); white-space: nowrap; }
 .pv-hint kbd { padding: 2px 5px; font-size: 10.5px; }

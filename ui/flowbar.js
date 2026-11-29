@@ -94,6 +94,7 @@
         hitDbg = $('hitdbg'), btnStop = $('btn-stop'), satLock = $('sat-lock'), satUpdate = $('sat-update'),
         pvEl = $('preview'), pvTitle = $('pv-title'), pvWarn = $('pv-warn'), pvWarnText = $('pv-warn-text'),
         pvText = $('pv-text'), pvNote = $('pv-note'), pvHint = $('pv-hint'), pvPaste = $('pv-paste'), pvDiscard = $('pv-discard'),
+        pvDicc = $('pv-dicc'), pvDiccText = $('pv-dicc-text'),
         vivoEl = $('vivo'), vivoFijo = $('vivo-fijo'), vivoProv = $('vivo-prov');
 
   for (let i = 0; i < BAR_COUNT; i++) {
@@ -123,6 +124,8 @@
   let tipEl = null;
   // Vista previa de un Transform: último `transform://preview` y si se está enseñando
   let pvData = null, pvOn = false;
+  // Palabra que esta vista previa ya guardó en el diccionario (el botón no vuelve a salir)
+  let pvGuardada = '';
   // Texto en vivo (BELTR-PRT-10): último `dictation://live` del dictado en curso
   let vivo = { fixed: '', partial: '' };
   // Actualizador: último `UpdateStatus`
@@ -314,9 +317,13 @@
   // esta ventana no toma el foco, la app destino lo conserva para el pegado. Todo con textContent.
   const PV_TXT = {
     es: { title: (n) => (n ? n + ' · ' : '') + 'revisa antes de pegar', paste: 'Pegar (Enter)', discard: 'Descartar (Esc)',
-          hint: [['Enter'], ' para pegar · ', ['Esc'], ' para descartar'], announce: 'Vista previa lista. Enter para pegar, Esc para descartar.' },
+          hint: [['Enter'], ' para pegar · ', ['Esc'], ' para descartar'], announce: 'Vista previa lista. Enter para pegar, Esc para descartar.',
+          dicc: (w) => 'Guardar «' + w + '» en el diccionario', dicc_ok: (w) => '«' + w + '» guardada en el diccionario: el dictado ya la escribirá así',
+          dicc_err: 'No se pudo guardar en el diccionario' },
     en: { title: (n) => (n ? n + ' · ' : '') + 'review before pasting', paste: 'Paste (Enter)', discard: 'Discard (Esc)',
-          hint: [['Enter'], ' to paste · ', ['Esc'], ' to discard'], announce: 'Preview ready. Enter to paste, Esc to discard.' },
+          hint: [['Enter'], ' to paste · ', ['Esc'], ' to discard'], announce: 'Preview ready. Enter to paste, Esc to discard.',
+          dicc: (w) => 'Save “' + w + '” to the dictionary', dicc_ok: (w) => '“' + w + '” saved to the dictionary: dictation will spell it this way',
+          dicc_err: 'Could not save to the dictionary' },
   };
   const pvTxt = () => PV_TXT[settings && settings.appLanguage === 'en' ? 'en' : 'es'];
   function previewAnnouncement() {
@@ -331,6 +338,9 @@
     pvWarn.hidden = !d.warning;
     pvNote.textContent = d.notice ? String(d.notice) : '';
     pvNote.hidden = !d.notice;
+    const pal = d.palabra && d.palabra.word ? String(d.palabra.word) : '';
+    pvDiccText.textContent = pal ? tx.dicc(pal) : '';
+    pvDicc.hidden = !pal || pal === pvGuardada;
     pvHint.replaceChildren(...tx.hint.map((h) => (Array.isArray(h) ? keysNode(h) : txt(h))));
     pvPaste.setAttribute('aria-label', tx.paste);       // botones de icono: ✓ pegar, ✕ descartar
     pvDiscard.setAttribute('aria-label', tx.discard);
@@ -351,6 +361,7 @@
   }
   function onPreview(p) {
     if (!p) return;
+    if (!pvData || pvData.text !== p.text) pvGuardada = '';   // resultado nuevo: el botón vuelve a valer
     pvData = p;
     if (pvOn) {                                   // p. ej. «vuelve a la ventana…» con la vista previa abierta
       fillPreview();
@@ -360,6 +371,19 @@
   }
   pvPaste.addEventListener('click', (e) => { e.stopPropagation(); safe('stop_dictation'); });
   pvDiscard.addEventListener('click', (e) => { e.stopPropagation(); safe('cancel_dictation'); });
+  // Guardar la palabra corregida en el diccionario: no pega nada ni cierra la vista previa.
+  pvDicc.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const p = pvData && pvData.palabra;
+    if (!p || !p.word) return;
+    const tx = pvTxt(), w = String(p.word);
+    const ok = await invoke('guardar_palabra_orden', { word: w, heard: String(p.heard || '') }).then(() => true, () => false);
+    if (ok) pvGuardada = w;
+    pvData = Object.assign({}, pvData, { notice: ok ? tx.dicc_ok(w) : tx.dicc_err });
+    fillPreview();
+    announce(pvData.notice);
+    scheduleHitbox();
+  });
   if ('ResizeObserver' in window) new ResizeObserver(scheduleHitbox).observe(pvEl);
 
   // ── Tarjeta de aviso ──────────────────────────────────────────────────────
@@ -658,6 +682,7 @@
       text: 'Estimada Ana:\n\nLe envío el informe del trimestre y quedamos el lunes para revisarlo con calma. ' +
             'Si le parece bien, podemos aprovechar para cerrar el presupuesto de marketing y el calendario de entregas.\n\nUn saludo.' }, extra)); send('preview'); };
     mk('d-states', 'preview', () => sendPv({}));
+    mk('d-states', 'preview + diccionario', () => sendPv({ name: 'Orden por voz «cambia la k por la q»', text: 'Mañana viene Rosqui a la oficina', palabra: { heard: 'Roski', word: 'Rosqui' } }));
     mk('d-states', 'preview + aviso', () => sendPv({ warning: 'Ojo: la IA añadió enlaces que no estaban en el texto seleccionado.' }));
     mk('d-states', 'preview <b>', () => sendPv({ text: '<b>no es HTML</b> <img src=x onerror=alert(1)> ' + 'texto largo '.repeat(80) }));
     // Texto en vivo: las palabras llegan cada 0,7 s y se fijan en las pausas.

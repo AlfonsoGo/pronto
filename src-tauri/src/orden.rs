@@ -1087,6 +1087,372 @@ pub(crate) fn deletreo_codigo(seleccion: &str, orden: &str) -> Option<String> {
     Some(out)
 }
 
+// ------------------------------------------------------------------ letras de una palabra, sin IA
+
+/// Una letra nombrada en una orden sobre letras («cambia la k por la q», «quita la h», «tilde en la o»):
+/// solo detrás de «la», «una», «por», «con»… Ahí también valen las vocales y «ca» (k).
+fn letra_suelta(ws: &[String], i: usize) -> Option<(String, usize)> {
+    let antes = i.checked_sub(1).map(|j| ws[j].as_str())?;
+    let w = ws[i].as_str();
+    let vocal = matches!(w, "a" | "e" | "i" | "o" | "u");
+    if !matches!(antes, "la" | "una" | "el" | "un" | "letra" | "por" | "sin" | "de" | "con" | "otra" | "primera" | "ultima" | "segunda" | "tercera" | "cuarta") && !(antes == "a" && !vocal) {
+        return None;
+    }
+    if w == "i" && ws.get(i + 1).is_some_and(|s| s == "griega") {
+        return Some(("y".into(), 2));
+    }
+    if w == "i" && ws.get(i + 1).is_some_and(|s| s == "latina") {
+        return Some(("i".into(), 2));
+    }
+    if vocal {
+        return Some((w.into(), 1));
+    }
+    if w == "ca" {
+        return Some(("k".into(), 1));
+    }
+    letra(ws, i)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sitio {
+    Primera,
+    Ultima,
+    Num(usize),
+}
+
+/// Cuál de las letras iguales pide la orden («la primera h», «la última s», «al final»).
+fn sitio(ws: &[String]) -> Option<Sitio> {
+    let tras_de = |k: usize| ws.get(k + 1).is_some_and(|w| w == "de");
+    ws.iter().enumerate().find_map(|(k, w)| match w.as_str() {
+        "primera" | "primer" | "principio" | "inicio" | "empezar" | "comienzo" => Some(Sitio::Primera),
+        "delante" if !tras_de(k) => Some(Sitio::Primera),
+        "ultima" | "ultimo" | "final" | "acabar" => Some(Sitio::Ultima),
+        "detras" if !tras_de(k) => Some(Sitio::Ultima),
+        "segunda" => Some(Sitio::Num(1)),
+        "tercera" => Some(Sitio::Num(2)),
+        "cuarta" => Some(Sitio::Num(3)),
+        _ => None,
+    })
+}
+
+fn elegir(sitios: &[usize], s: Option<Sitio>) -> Option<usize> {
+    match s {
+        Some(Sitio::Primera) => sitios.first().copied(),
+        Some(Sitio::Ultima) => sitios.last().copied(),
+        Some(Sitio::Num(n)) => sitios.get(n).copied(),
+        None => None,
+    }
+}
+
+/// Dónde empieza `l` dentro de `cs` (por letra base: «o» encuentra «ó») y cuántas letras ocupa
+/// («qu» delante de e/i cuenta como la q).
+fn sitios_de(cs: &[char], l: &str) -> Vec<(usize, usize)> {
+    let base = |c: char| anclaje::norm(&c.to_string()).chars().next().unwrap_or(c);
+    let ls: Vec<char> = l.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + ls.len() <= cs.len() {
+        if (0..ls.len()).all(|k| base(cs[i + k]) == ls[k]) {
+            let mut n = ls.len();
+            if l == "q" && cs.get(i + 1) == Some(&'u') && cs.get(i + 2).is_some_and(|c| matches!(base(*c), 'e' | 'i')) {
+                n = 2;
+            }
+            out.push((i, n));
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn con_tilde(c: char) -> Option<char> {
+    Some(match c {
+        'a' => 'á',
+        'e' => 'é',
+        'i' => 'í',
+        'o' => 'ó',
+        'u' => 'ú',
+        _ => return None,
+    })
+}
+
+fn sin_tilde(c: char) -> char {
+    match c {
+        'á' => 'a',
+        'é' => 'e',
+        'í' => 'i',
+        'ó' => 'o',
+        'ú' => 'u',
+        c => c,
+    }
+}
+
+/// Lo que pide una orden sobre letras.
+#[derive(Debug, PartialEq)]
+enum Letras {
+    Cambiar { vieja: String, nueva: String },
+    Quitar(String),
+    Anadir { letra: String, junto: Option<(String, bool)> },
+    Tilde(Option<String>),
+    SinTilde,
+}
+
+/// Aplica `op` a una palabra en minúsculas. `None` si no se puede hacer sin adivinar.
+fn aplicar_letras(w: &str, op: &Letras, s: Option<Sitio>) -> Option<String> {
+    let cs: Vec<char> = w.chars().collect();
+    let base = |c: char| anclaje::norm(&c.to_string()).chars().next().unwrap_or(c);
+    let cuales = |todos: &[(usize, usize)]| -> Option<Vec<(usize, usize)>> {
+        match s {
+            None => Some(todos.to_vec()),
+            Some(_) => {
+                let pos: Vec<usize> = (0..todos.len()).collect();
+                elegir(&pos, s).map(|k| vec![todos[k]])
+            }
+        }
+    };
+    let mut out: Vec<char> = cs.clone();
+    match op {
+        Letras::Cambiar { vieja, nueva } => {
+            let todos = sitios_de(&cs, vieja);
+            let elegidos = cuales(&todos)?;
+            if elegidos.is_empty() {
+                return None;
+            }
+            out.clear();
+            let mut i = 0;
+            for (p, n) in elegidos {
+                out.extend_from_slice(&cs[i..p]);
+                let ei = cs.get(p + n).is_some_and(|c| matches!(base(*c), 'e' | 'i'));
+                // «Roski» con q es «Rosqui»: delante de e/i, la q lleva su u.
+                let q_con_u = nueva == "q" && ei && cs.get(p + n) != Some(&'u');
+                out.extend(nueva.chars());
+                if q_con_u {
+                    out.push('u');
+                }
+                i = p + n;
+            }
+            out.extend_from_slice(&cs[i..]);
+        }
+        Letras::Quitar(l) => {
+            let todos = sitios_de(&cs, l);
+            let quitar: Vec<(usize, usize)> = match (todos.len(), s) {
+                (0, _) => return None,
+                (1, _) => todos,
+                (_, Some(_)) => cuales(&todos)?,
+                // «sobra una s» en «Rossqui»: la doble se queda en una.
+                _ => {
+                    let doble = todos.windows(2).find(|v| v[0].0 + v[0].1 == v[1].0)?;
+                    vec![doble[0]]
+                }
+            };
+            out = cs.iter().enumerate().filter(|(k, _)| !quitar.iter().any(|(p, n)| *k >= *p && *k < p + n)).map(|(_, c)| *c).collect();
+        }
+        Letras::Anadir { letra, junto } => {
+            let nueva: Vec<char> = letra.chars().collect();
+            let en = match (junto, s) {
+                (Some((otra, despues)), _) => {
+                    let todos = sitios_de(&cs, otra);
+                    let (p, n) = if todos.len() == 1 { todos[0] } else { *cuales(&todos)?.first()? };
+                    if *despues { p + n } else { p }
+                }
+                (None, Some(Sitio::Primera)) => 0,
+                (None, Some(Sitio::Ultima)) => cs.len(),
+                // «le falta una h» en «ola»: delante, si empieza por vocal.
+                (None, None) if letra == "h" && cs.first().is_some_and(|c| "aeiou".contains(base(*c))) => 0,
+                // «le falta una s» en «Jesica»: la que hay se hace doble (solo si hay una).
+                (None, None) if nueva.len() == 1 && sitios_de(&cs, letra).len() == 1 => sitios_de(&cs, letra)[0].0,
+                _ => return None,
+            };
+            for (k, c) in nueva.into_iter().enumerate() {
+                out.insert(en + k, c);
+            }
+        }
+        Letras::Tilde(vocal) => {
+            let v = vocal.as_deref()?;
+            let todos: Vec<usize> = cs.iter().enumerate().filter(|(_, c)| base(**c).to_string() == v).map(|(k, _)| k).collect();
+            let k = if todos.len() == 1 { todos[0] } else { elegir(&todos, s)? };
+            if con_tilde(cs[k]).is_none() {
+                return None;
+            }
+            // Una palabra lleva una tilde: la que hubiera en otra vocal se quita.
+            out = cs.iter().map(|c| sin_tilde(*c)).collect();
+            out[k] = con_tilde(out[k])?;
+        }
+        Letras::SinTilde => out = cs.iter().map(|c| sin_tilde(*c)).collect(),
+    }
+    let r: String = out.into_iter().collect();
+    (r != w).then_some(r)
+}
+
+/// Órdenes sobre las letras de una palabra, sin IA (2.3.4, pruebas de Txonso del 29-nov):
+/// «cambia la k, la de kilo, por la q de queso» («Roski» → «Rosqui»), «pon una v en vez de la b»,
+/// «quita la h», «sobra una s», «le falta una h al principio», «ponle tilde en la o», «quítale la tilde».
+/// Cambia una sola palabra de la selección (la seleccionada, la que se nombra o la única que tiene esa
+/// letra) y solo con las letras dichas: no puede inventar nada (regla 7). `None` = no está claro → sigue.
+pub(crate) fn letras_codigo(seleccion: &str, orden: &str) -> Option<String> {
+    let ws = anclaje::words(orden);
+    if ws.is_empty() || ws.len() > 22 {
+        return None;
+    }
+    const OTRAS: &[&str] = &["formal", "cercan", "amable", "traduc", "ingles", "resum", "lista", "corto", "largo", "explic", "contest", "respond", "tono", "reescrib", "redact", "frase", "texto", "todo", "toda"];
+    if ws.iter().any(|w| OTRAS.iter().any(|o| w.starts_with(o))) {
+        return None;
+    }
+    let sel_ws = palabras_con_sitio(seleccion);
+    let en_sel = |w: &str| sel_ws.iter().any(|(_, s)| anclaje::norm(s) == w);
+    // Las letras dichas, en orden; «la q, la q de queso» es una.
+    let mut menciones: Vec<(String, usize)> = Vec::new();
+    let mut usadas = vec![false; ws.len()];
+    let mut i = 0;
+    while i < ws.len() {
+        if let Some((l, n)) = letra_suelta(&ws, i) {
+            if menciones.last().map(|m| &m.0) != Some(&l) {
+                menciones.push((l, i));
+            }
+            for u in usadas.iter_mut().skip(i).take(n) {
+                *u = true;
+            }
+            i += n;
+            // «de kilo», «de queso»: la palabra de ejemplo (si no es una palabra del texto).
+            if ws.get(i).is_some_and(|w| w == "de") && ws.get(i + 1).is_some_and(|w| !en_sel(w)) && letra_suelta(&ws, i + 1).is_none() {
+                usadas[i] = true;
+                usadas[i + 1] = true;
+                i += 2;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    let tiene = |ps: &[&str]| ws.iter().any(|w| ps.iter().any(|p| w.starts_with(p)));
+    let es = |ps: &[&str]| ws.iter().any(|w| ps.contains(&w.as_str()));
+    let quitar = tiene(&["quita", "borra", "elimina", "sobra", "suprim"]) || es(&["sin"]);
+    let anadir = tiene(&["anade", "añade", "agrega", "mete", "falta", "inserta"]) || es(&["pon", "ponle", "ponla", "ponlo", "ponme"]);
+    let cambiar = tiene(&["cambia", "sustitu", "reemplaz"]) || es(&["es", "va", "era", "ser", "sea"]);
+    let por = ws.iter().position(|w| w == "por").filter(|p| ws.get(p + 1).is_none_or(|w| w != "favor"));
+    let vez = ws.iter().enumerate().position(|(k, w)| matches!(w.as_str(), "vez" | "lugar") && k > 0 && ws[k - 1] == "en");
+    let op = if es(&["tilde", "tildes", "acento", "acentos"]) {
+        if quitar {
+            Letras::SinTilde
+        } else {
+            Letras::Tilde(menciones.iter().map(|m| m.0.clone()).find(|l| matches!(l.as_str(), "a" | "e" | "i" | "o" | "u")))
+        }
+    } else if let (Some(v), 2..) = (vez, menciones.len()) {
+        // «pon una q en vez de la k»: la nueva va antes de «en vez de».
+        let nueva = menciones.iter().rev().find(|m| m.1 < v)?;
+        let vieja = menciones.iter().find(|m| m.1 > v)?;
+        Letras::Cambiar { vieja: vieja.0.clone(), nueva: nueva.0.clone() }
+    } else if menciones.len() >= 2 && (cambiar || (quitar && anadir) || (por.is_some() && !anadir && !quitar)) {
+        let vieja = menciones[0].clone();
+        let nueva = match por {
+            Some(p) => menciones.iter().find(|m| m.1 > p)?.clone(),
+            None => menciones[1].clone(),
+        };
+        if vieja.1 > nueva.1 || vieja.0 == nueva.0 {
+            return None;
+        }
+        Letras::Cambiar { vieja: vieja.0, nueva: nueva.0 }
+    } else if quitar && menciones.len() == 1 {
+        Letras::Quitar(menciones[0].0.clone())
+    } else if anadir && (1..=2).contains(&menciones.len()) && !cambiar {
+        let junto = menciones.get(1).map(|(l, k)| {
+            let cerca = &ws[k.saturating_sub(4)..*k];
+            (l.clone(), cerca.iter().any(|w| matches!(w.as_str(), "despues" | "detras" | "tras")))
+        });
+        if junto.as_ref().is_some_and(|(_, despues)| !despues) && !ws[menciones[1].1.saturating_sub(4)..menciones[1].1].iter().any(|w| matches!(w.as_str(), "antes" | "delante")) {
+            return None;
+        }
+        Letras::Anadir { letra: menciones[0].0.clone(), junto }
+    } else {
+        return None;
+    };
+    // La palabra: la única seleccionada, la que nombra la orden o la única que tiene esa letra.
+    const RELLENO: &[&str] = &[
+        "cambia", "cambiale", "cambialo", "cambiala", "quita", "quitale", "quitalo", "borra", "borrale", "sobra", "sobran", "anade", "anadele",
+        "pon", "ponle", "ponla", "ponlo", "mete", "metele", "falta", "faltan", "sustituye", "reemplaza", "primera", "ultima", "segunda",
+        "tercera", "final", "principio", "inicio", "delante", "detras", "antes", "despues", "vez", "lugar", "tilde", "acento", "sea", "palabra",
+        "letra", "por", "con", "una", "las", "los", "del", "que", "esta", "ese", "esa", "aqui", "otra", "mal", "bien", "escrita", "escrito",
+    ];
+    let toks = palabras_con_sitio(orden);
+    let nombradas: Vec<String> = if toks.len() == ws.len() {
+        ws.iter().zip(&usadas).filter(|(w, u)| !**u && w.chars().count() >= 3 && w.chars().all(char::is_alphabetic) && !RELLENO.contains(&w.as_str())).map(|(w, _)| w.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let vieja_letra = match &op {
+        Letras::Cambiar { vieja, .. } => Some(vieja.as_str()),
+        Letras::Quitar(l) => Some(l.as_str()),
+        Letras::Anadir { junto: Some((l, _)), .. } => Some(l.as_str()),
+        Letras::SinTilde => None,
+        _ => None,
+    };
+    let mut distintas: Vec<String> = Vec::new();
+    for (_, w) in &sel_ws {
+        let b = w.to_lowercase();
+        if !distintas.contains(&b) && w.chars().any(char::is_alphabetic) {
+            distintas.push(b);
+        }
+    }
+    let objetivo: String = if distintas.len() == 1 {
+        distintas[0].clone()
+    } else if let Some(n) = distintas.iter().find(|d| nombradas.iter().any(|n| anclaje::norm(d) == *n)) {
+        n.clone()
+    } else {
+        let con: Vec<&String> = match (vieja_letra, &op) {
+            (Some(l), _) => distintas.iter().filter(|d| !sitios_de(&d.chars().collect::<Vec<_>>(), l).is_empty()).collect(),
+            (None, Letras::SinTilde) => distintas.iter().filter(|d| d.chars().any(|c| sin_tilde(c) != c)).collect(),
+            _ => Vec::new(),
+        };
+        match con.as_slice() {
+            [una] => (*una).clone(),
+            _ => return None,
+        }
+    };
+    let nuevo = aplicar_letras(&objetivo, &op, sitio(&ws))?;
+    let mut out = String::with_capacity(seleccion.len() + 4);
+    let mut desde = 0;
+    for (p, w) in &sel_ws {
+        if w.to_lowercase() == objetivo {
+            out.push_str(&seleccion[desde..*p]);
+            out.push_str(&como(w, &nuevo));
+            desde = p + w.len();
+        }
+    }
+    out.push_str(&seleccion[desde..]);
+    (out != seleccion).then_some(out)
+}
+
+/// Si una orden solo cambió cómo se escribe una palabra («Roski» → «Rosqui»), esa pareja (la de
+/// antes, la nueva): la Flow bar ofrece guardarla en el diccionario. `None` si cambió otra cosa, más de
+/// una palabra o una palabra por otra distinta («jueves» → «viernes»).
+pub(crate) fn palabra_corregida(antes: &str, despues: &str) -> Option<(String, String)> {
+    let (a, d) = (palabras_con_sitio(antes), palabras_con_sitio(despues));
+    if a.len() != d.len() || a.is_empty() {
+        return None;
+    }
+    let mut par: Option<(String, String)> = None;
+    for ((_, x), (_, y)) in a.iter().zip(&d) {
+        if x == y {
+            continue;
+        }
+        if x.to_lowercase() == y.to_lowercase() {
+            return None;
+        }
+        match &par {
+            Some((px, py)) if px.to_lowercase() == x.to_lowercase() && py.to_lowercase() == y.to_lowercase() => {}
+            Some(_) => return None,
+            None => par = Some((x.clone(), y.clone())),
+        }
+    }
+    let (x, y) = par?;
+    if !y.chars().all(char::is_alphabetic) || y.chars().count() < 2 {
+        return None;
+    }
+    let (sx, sy) = (suena(&x), suena(&y));
+    let tope = (sx.chars().count().max(sy.chars().count()) + 1) / 3;
+    (distancia(&sx, &sy) <= tope.max(1)).then_some((x, y))
+}
+
 /// ¿Sabe pensar el modelo («think» de Ollama)? Los qwen3; los LFM, no (Ollama da error).
 fn piensa(modelo: &str) -> bool {
     modelo.to_ascii_lowercase().contains("qwen3")
@@ -1153,6 +1519,10 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
         return Err("No se oyó ninguna orden.".into());
     }
     if let Some(r) = formato_codigo(sel, ord) {
+        return Ok(r);
+    }
+    // «cambia la k por la q», «quita la h», «ponle tilde en la o»: letras de una palabra, sin IA.
+    if let Some(r) = letras_codigo(sel, ord) {
         return Ok(r);
     }
     // «escribe Roski con Q», «Valeria es con V»: una palabra, con reglas y sin IA.
@@ -1291,6 +1661,53 @@ mod tests {
         assert_eq!(d("Mañana viene Roski a la oficina", "pon por favor el texto en una lista"), None);
         assert_eq!(d("Hola Marta y Luis", "escribe Pedro con P"), None, "ninguna palabra se parece");
         assert_eq!(d("Hola Marta y Luis", "con Q"), None, "sin nombrar la palabra, solo si se seleccionó una");
+    }
+
+    /// 2.3.4 (pruebas de Txonso, 29-nov): «cambia la k por la q de queso» iba a la IA y salía mal.
+    #[test]
+    fn letras_sin_ia() {
+        let l = |sel: &str, o: &str| letras_codigo(sel, o);
+        assert_eq!(l("Roski", "Cambia la K, o sea, el kilo, por la Q, la Q de queso.").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Roski", "cambia la k de kilo por la q de queso").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Roski", "cámbiale la ka por la cu").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Roski", "no es con k, es con q").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Roski", "pon una q en vez de la k").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Roski", "quita la k y pon una q").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Mañana viene Roski a la oficina", "cambia la k por la q").as_deref(), Some("Mañana viene Rosqui a la oficina"), "la única palabra con k");
+        assert_eq!(l("Rosqui", "cambia la q por una k").as_deref(), Some("Roski"), "la qu se va entera");
+        assert_eq!(l("Hola Baleria, te mando las fotos", "en Baleria cambia la b por la v").as_deref(), Some("Hola Valeria, te mando las fotos"));
+        assert_eq!(l("Jesica", "le falta una s").as_deref(), Some("Jessica"));
+        assert_eq!(l("ola", "ponle una h al principio").as_deref(), Some("hola"));
+        assert_eq!(l("Ola", "le falta la h").as_deref(), Some("Hola"));
+        assert_eq!(l("Hhola", "quita la primera h").as_deref(), Some("Hola"));
+        assert_eq!(l("Rossqui", "sobra una s").as_deref(), Some("Rosqui"));
+        assert_eq!(l("Ramon", "ponle tilde en la o").as_deref(), Some("Ramón"));
+        assert_eq!(l("Ramón", "quítale la tilde").as_deref(), Some("Ramon"));
+        assert_eq!(l("Llegó el camion", "camion con tilde en la o").as_deref(), Some("Llegó el camión"));
+        assert_eq!(l("ROSKI", "cambia la k por la q").as_deref(), Some("ROSQUI"));
+        assert_eq!(l("Pero", "añade una r después de la r").as_deref(), Some("Perro"));
+        // Lo que no está claro, o es otra cosa, sigue su camino (deletreo, formato o IA).
+        assert_eq!(l("Hola Marta y Luis", "cambia la a por la e"), None, "varias palabras con a");
+        assert_eq!(l("Roski", "escribe Roski con Q"), None, "eso es un deletreo");
+        assert_eq!(l("Carla", "Carla es con K"), None);
+        assert_eq!(l("Jesica", "Jessica es con J y doble s"), None);
+        assert_eq!(l("Nos vemos el jueves", "cambia jueves por viernes"), None);
+        assert_eq!(l("Roski", "cambia la k por la q y ponlo más formal"), None);
+        assert_eq!(l("Hola qué tal", "pon una coma después de hola"), None);
+        assert_eq!(l("Roski", "quita la z"), None, "no hay z");
+        // Y el deletreo de siempre sigue igual.
+        assert_eq!(deletreo_codigo("Roski", "escribe Rostky con R y con Q").as_deref(), Some("Rosqui"));
+    }
+
+    #[test]
+    fn la_palabra_corregida_se_puede_guardar() {
+        let p = |a: &str, d: &str| palabra_corregida(a, d);
+        assert_eq!(p("Mañana viene Roski", "Mañana viene Rosqui"), Some(("Roski".into(), "Rosqui".into())));
+        assert_eq!(p("Hola Baleria, y Baleria", "Hola Valeria, y Valeria"), Some(("Baleria".into(), "Valeria".into())));
+        assert_eq!(p("Nos vemos el jueves", "Nos vemos el viernes"), None, "otra palabra, no otra forma de escribirla");
+        assert_eq!(p("hola marta", "HOLA MARTA"), None, "solo mayúsculas");
+        assert_eq!(p("Roski y Paski", "Rosqui y Pasqui"), None, "dos palabras");
+        assert_eq!(p("Hola qué tal", "\"Hola qué tal\""), None);
     }
 
     #[test]
@@ -1803,7 +2220,7 @@ mod banco {
             };
             let mut bien = true;
             // El nombre que sale de las letras que dijo la persona («Roski con Q» → «Rosqui») lo respalda la orden.
-            let deletreado = deletreo_codigo(sel, orden).unwrap_or_default();
+            let deletreado = letras_codigo(sel, orden).or_else(|| deletreo_codigo(sel, orden)).unwrap_or_default();
             let sin_marcas: String = out.lines().map(|l| l.trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['.', ')'])).collect::<Vec<_>>().join("\n");
             if let Some(x) = inventado(&[sel, orden, &deletreado], &sin_marcas).filter(|x| !(tipo(orden) == Tipo::Traducir && x.starts_with("nombre"))) {
                 inv += 1;
