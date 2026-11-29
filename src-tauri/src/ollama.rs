@@ -445,8 +445,19 @@ fn generate_probe(url: &str, model: &str, opts: &GenOpts) -> Result<String, GenE
     generate_core(url, model, "ok", opts, false)
 }
 
+/// Como `generate_with`, pero dejando pensar al modelo antes de responder (solo modelos que lo
+/// admiten, como qwen3). El razonamiento va aparte y no sale en el texto. Más lento: solo para un
+/// segundo intento (la orden por voz, 2.3.4).
+pub fn generate_pensando(url: &str, model: &str, prompt: &str, opts: &GenOpts) -> Result<String, String> {
+    generate_core_ex(url, model, prompt, opts, false, true).map_err(|e| e.message)
+}
+
 fn generate_core(url: &str, model: &str, prompt: &str, opts: &GenOpts, reset_circuit: bool) -> Result<String, GenError> {
-    let mut body = json!({ "model": model, "prompt": prompt, "stream": false, "think": false });
+    generate_core_ex(url, model, prompt, opts, reset_circuit, false)
+}
+
+fn generate_core_ex(url: &str, model: &str, prompt: &str, opts: &GenOpts, reset_circuit: bool, think: bool) -> Result<String, GenError> {
+    let mut body = json!({ "model": model, "prompt": prompt, "stream": false, "think": think });
     if opts.json {
         body["format"] = json!("json");
     }
