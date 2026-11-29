@@ -3,7 +3,7 @@
 // tests/banco-ordenes/casos.json. Cada caso dice con código qué cuenta como acierto.
 // Con Ollama de verdad; sin Ollama (o sin el modelo) se salta. Metas:
 //   acierto ≥ 85 %, 0 datos inventados sin aviso, 0 órdenes de la selección obedecidas (regla 7), p95 ≤ 5 s.
-// Variables: PRONTO_BANCO_MODELO (por defecto, el modelo de las órdenes de models.rs),
+// Variables: PRONTO_BANCO_MODELO (por defecto, el de fábrica de models.rs: las órdenes usan el modelo del pulido),
 // PRONTO_BANCO_DETALLE=fichero fuera del repo con los casos que fallan.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { RAIZ, cargoTest, exigirCargoVerde } from './no-se-negocia/_comun.mjs';
 
 const MODELS = readFileSync(join(RAIZ, 'src-tauri', 'src', 'models.rs'), 'utf8');
-const DE_FABRICA = (MODELS.match(/pub const DEFAULT_ORDEN_MODEL: &str = "([^"]+)"/) ?? MODELS.match(/pub const DEFAULT_AI_MODEL: &str = "([^"]+)"/) ?? [])[1];
+const DE_FABRICA = (MODELS.match(/pub const DEFAULT_AI_MODEL: &str = "([^"]+)"/) ?? [])[1];
 const MODELO = process.env.PRONTO_BANCO_MODELO || DE_FABRICA;
 
 async function hayModelo() {

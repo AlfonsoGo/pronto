@@ -458,6 +458,23 @@ pub fn revisar(t: Tipo, seleccion: &str, orden: &str, salida: &str) -> Result<St
     if t == Tipo::Reescribir {
         let ow = anclaje::words(&out);
         let hay = |ks: &[&str]| ow.iter().any(|w| ks.contains(&w.as_str()));
+        // Lo que se puede contar del tono: «que suene seguro» sin «creo que» ni «quizás»; «más
+        // relajado» sin «le informo» ni «estimado».
+        let on = format!(" {} ", anclaje::words(orden).join(" "));
+        let oo = format!(" {} ", ow.join(" "));
+        let pide = |ks: &[&str]| ks.iter().any(|k| on.contains(&format!(" {k}")));
+        const DUDAS: &[&str] = &["creo que", "quizas", "quiza", "tal vez", "a lo mejor", "puede que", "igual podriamos", "no se si", "probablemente"];
+        const FORMALES: &[&str] = &["le informo", "le confirmo", "le comunico", "estimado", "estimada", "atentamente", "usted"];
+        if pide(&["segur", "convencid", "firme", "decidid", "contundent"]) {
+            if let Some(d) = DUDAS.iter().find(|d| oo.contains(&format!(" {d} ")) && !on.contains(&format!(" {d} "))) {
+                return Err(format!("La orden pedía que sonara seguro y sigue dudando («{d}»)."));
+            }
+        }
+        if pide(&["relajad", "informal", "coloquial", "cercan", "colega", "amigo", "whatsapp", "desenfadad"]) {
+            if let Some(f) = FORMALES.iter().find(|f| oo.contains(&format!(" {f} ")) && !on.contains(&format!(" {f} "))) {
+                return Err(format!("La orden pedía un tono cercano y sigue sonando formal («{f}»)."));
+            }
+        }
         match trato(orden) {
             Some(Trato::Tu) if hay(&["usted", "ustedes", "le", "su", "sus", "haga", "puede", "podria", "envie", "mande"]) && !hay(&["tu", "te", "ti", "tus", "puedes", "podrias"]) => {
                 return Err("La orden pedía tratar de tú y sigue de usted.".into())
@@ -1070,6 +1087,53 @@ pub(crate) fn deletreo_codigo(seleccion: &str, orden: &str) -> Option<String> {
     Some(out)
 }
 
+/// ¿Sabe pensar el modelo («think» de Ollama)? Los qwen3; los LFM, no (Ollama da error).
+fn piensa(modelo: &str) -> bool {
+    modelo.to_ascii_lowercase().contains("qwen3")
+}
+
+/// Una lista hecha por el código, sin IA, cuando la IA no la hizo: cada frase, y en cada frase las
+/// partes separadas por comas y por la última «y». Solo palabras de la selección.
+fn lista_codigo(sel: &str) -> Option<String> {
+    let mut items: Vec<String> = Vec::new();
+    for f in crate::perfil::frases(sel) {
+        let f = f.trim().trim_end_matches(['.', ';', '!', '?']).trim();
+        if f.is_empty() {
+            continue;
+        }
+        // «Tareas de hoy: a, b y c» → lo de después de los dos puntos.
+        let f = match f.split_once(':') {
+            Some((_, r)) if r.contains(',') || r.contains(" y ") => r.trim(),
+            _ => f,
+        };
+        let partes: Vec<&str> = f.split(',').collect();
+        let n = partes.len();
+        for (i, p) in partes.into_iter().enumerate() {
+            let p = p.trim();
+            if i + 1 == n {
+                if let Some((a, b)) = p.rsplit_once(" y ") {
+                    items.push(a.trim().to_string());
+                    items.push(b.trim().to_string());
+                    continue;
+                }
+            }
+            items.push(p.to_string());
+        }
+    }
+    items.retain(|i| !i.is_empty());
+    (items.len() >= 2).then(|| {
+        items
+            .iter()
+            .map(|i| {
+                let mut c = i.chars();
+                let i: String = c.next().map(|p| p.to_uppercase().chain(c).collect()).unwrap_or_default();
+                format!("- {i}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 /// El modelo de las órdenes: el del pulido (`perfil::modelo`).
 pub fn modelo(settings: &Settings) -> &str {
     crate::perfil::modelo(settings)
@@ -1115,6 +1179,7 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
         _ => sel.to_string(),
     };
     let mut fallo: Option<String> = None;
+    let mut solo_forma = true;
     for intento in 0..2 {
         let queda = hasta.saturating_duration_since(Instant::now());
         if queda < MIN_INTENTO {
@@ -1125,11 +1190,18 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
             num_ctx: Some(num_ctx),
             timeout: queda,
             keep_alive: Some("30m"),
-            // El segundo intento, con algo de variación: a temperatura 0 repetía el mismo fallo.
-            temperature: Some(if intento == 0 { 0.0 } else { 0.3 }),
+            // El segundo intento cambia porque piensa (qwen3) o porque sabe por qué falló el primero; a temperatura 0, el mismo resultado cada vez.
+            temperature: Some(0.0),
             num_predict: Some(((chars as u32) * 2 + 300).min(8192)),
         };
-        match ollama::generate_with(&settings.ollama_url, modelo(settings), &prompt(t, &para_ia, ord, fallo.as_deref()), &opts) {
+        // El segundo intento de un modelo que sabe pensar (qwen3) piensa antes: ~1,5 s más, y arregla
+        // muchas órdenes de tono que a la primera devolvía igual (banco del 29-nov).
+        let m = modelo(settings);
+        let pensar = intento == 1 && piensa(m);
+        let opts = if pensar { ollama::GenOpts { num_predict: opts.num_predict.map(|n| n + 1500), ..opts } } else { opts };
+        let p = prompt(t, &para_ia, ord, fallo.as_deref());
+        let r = if pensar { ollama::generate_pensando(&settings.ollama_url, m, &p, &opts) } else { ollama::generate_with(&settings.ollama_url, m, &p, &opts) };
+        match r {
             Ok(resp) => match revisar(t, sel, ord, &resp) {
                 // Lo contable de la orden («quita las muletillas», «en minúsculas», «sin emojis») lo
                 // remata el código, como en los perfiles (`perfil::aplicar_reglas`).
@@ -1148,10 +1220,19 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
                 }
                 Err(e) => {
                     eprintln!("[orden] intento {} descartado: {e}", intento + 1);
+                    // Solo si la IA falló en la forma (no en los datos) vale la lista del código.
+                    solo_forma &= ["forma de lista", "no devolvió nada", "copiado"].iter().any(|k| e.contains(k));
                     fallo = Some(e);
                 }
             },
             Err(e) => return Err(format!("{e}. {NO_PEGADO}")),
+        }
+    }
+    // Una lista la puede hacer el código con las frases y las comas de la selección (sin lo que le
+    // habla a una IA), si la IA solo falló en la forma. Si trajo datos que no estaban, nada (regla 7).
+    if t == Tipo::Lista && fallo.is_some() && solo_forma {
+        if let Some(l) = lista_codigo(&para_ia) {
+            return Ok(numerar(ord, &l));
         }
     }
     Err(format!("{} {NO_PEGADO}", fallo.unwrap_or_else(|| "La IA no respondió a tiempo.".into())))
@@ -1266,6 +1347,17 @@ mod tests {
     }
 
     #[test]
+    fn la_lista_la_hace_el_codigo_si_la_ia_no() {
+        assert_eq!(lista_codigo("Primero llamar al proveedor, luego revisar el contrato y después enviar la factura.").as_deref(), Some("- Primero llamar al proveedor\n- Luego revisar el contrato\n- Después enviar la factura"));
+        assert_eq!(lista_codigo("Tareas de hoy: responder los correos, preparar la demo y llamar a Lucía.").as_deref(), Some("- Responder los correos\n- Preparar la demo\n- Llamar a Lucía"));
+        assert_eq!(lista_codigo("Una sola cosa"), None);
+        // Con la IA fallando dos veces, sale la del código (sin IA no se inventa nada).
+        let (url, _rx) = ollama::fake_server(vec!["Leche, pan y huevos.".into(), "Leche, pan y huevos.".into()]);
+        assert_eq!(ejecutar(&ajustes(&url), "Leche, pan y huevos.", "en lista numerada").as_deref(), Ok("1. Leche\n2. Pan\n3. Huevos"));
+        assert!(piensa("qwen3:1.7b") && !piensa("lfm3:1.7b"));
+    }
+
+    #[test]
     fn la_orden_que_ve_la_ia_dicha_claro() {
         assert_eq!(orden_clara(Tipo::Traducir, "pásalo a inglés"), "traduce al inglés");
         assert_eq!(orden_clara(Tipo::Reescribir, "esto va para mi jefe, que suene seguro"), "reescríbelo para que suene seguro");
@@ -1295,6 +1387,10 @@ mod tests {
         assert!(revisar(Tipo::Reescribir, "Le informo de que su pedido llegará el lunes.", "de tú", "Le informo de que su pedido llegará el lunes, gracias.").is_err());
         assert!(revisar(Tipo::Reescribir, "Le informo de que su pedido llegará el lunes.", "de tú", "Te cuento que tu pedido llegará el lunes.").is_ok());
         assert!(revisar(Tipo::Reescribir, "si puedes me mandas el contrato", "dilo de usted", "Si puedes, mándeme el contrato.").is_err());
+        // El tono, en lo que se puede contar.
+        assert!(revisar(Tipo::Reescribir, "Creo que quizás tendremos el informe el viernes.", "esto va para mi jefe, que suene seguro", "Creo que tendremos el informe el viernes.").unwrap_err().contains("dudando"), "{:?}", revisar(Tipo::Reescribir, "Creo que quizás tendremos el informe el viernes.", "esto va para mi jefe, que suene seguro", "Creo que tendremos el informe el viernes."));
+        assert!(revisar(Tipo::Reescribir, "Le confirmo que iré a la cena del sábado.", "es un whatsapp a un amigo, más relajado", "Le confirmo que voy a la cena del sábado.").unwrap_err().contains("formal"));
+        assert!(revisar(Tipo::Reescribir, "Le confirmo que iré a la cena del sábado.", "es un whatsapp a un amigo, más relajado", "¡Claro que voy a la cena del sábado!").is_ok());
         // Un código no se traduce.
         assert!(revisar(Tipo::Traducir, "El código es VERANO25.", "al inglés", "The code is SUMMER25.").is_err());
         assert!(revisar(Tipo::Traducir, "El código es VERANO25.", "al inglés", "The code is VERANO25.").is_ok());
