@@ -108,7 +108,8 @@ fn perdidas(de: &str, en: &str) -> (usize, usize) {
 pub fn revisar(t: Tipo, seleccion: &str, orden: &str, salida: &str) -> Result<String, String> {
     let out = anclaje::strip_tag("texto", &ollama::strip_think(salida));
     let out = anclaje::paste_safe(out.trim()).0.trim().to_string();
-    let out = sin_preambulo(&out);
+    // Si la orden pedía comillas, las que rodean el resultado son lo pedido, no adorno de la IA.
+    let out = if pide_signos(orden) { out } else { sin_preambulo(&out) };
     if out.is_empty() {
         return Err("La IA no devolvió nada.".into());
     }
@@ -190,7 +191,10 @@ pub fn revisar(t: Tipo, seleccion: &str, orden: &str, salida: &str) -> Result<St
                 return Err("No lo ha traducido: devolvió el texto casi igual.".into());
             }
         }
-        Tipo::Reescribir if igual && !corregir(orden) => return Err("Ha devuelto el texto sin cambios.".into()),
+        // Las palabras no cuentan los signos: «ponlo entre comillas» cambia solo signos y sí es un cambio.
+        Tipo::Reescribir if igual && !corregir(orden) && (!pide_signos(orden) || out.trim() == seleccion.trim()) => {
+            return Err("Ha devuelto el texto sin cambios.".into())
+        }
         _ => {}
     }
     Ok(out)
@@ -229,6 +233,74 @@ fn corregir(orden: &str) -> bool {
     anclaje::words(orden).iter().any(|w| w.starts_with("corrig") || w.starts_with("revis") || w.starts_with("repas") || matches!(w.as_str(), "faltas" | "ortografia" | "erratas"))
 }
 
+/// ¿La orden pide cambiar signos (comillas, paréntesis, interrogación, mayúsculas…)? Ahí el resultado
+/// puede tener las mismas palabras y estar bien.
+fn pide_signos(orden: &str) -> bool {
+    anclaje::words(orden).iter().any(|w| {
+        w.starts_with("comilla") || w.starts_with("parentesis") || w.starts_with("interrogac") || w.starts_with("exclamac") || w.starts_with("mayuscula")
+            || w.starts_with("minuscula") || w.starts_with("signo") || w.starts_with("puntu") || w.starts_with("coma") || matches!(w.as_str(), "pregunta" | "punto" | "puntos" | "guion" | "guiones")
+    })
+}
+
+/// Órdenes de formato que hace el código, sin IA, al momento y sin riesgo de que la IA invente
+/// (2.3.4: «ponlo entre comillas» lo rechazaba el juez porque las palabras eran las mismas). Solo si la
+/// orden es corta y no pide nada más («ponlo entre comillas y más formal» va a la IA).
+pub(crate) fn formato_codigo(seleccion: &str, orden: &str) -> Option<String> {
+    let ws = anclaje::words(orden);
+    if ws.is_empty() || ws.len() > 9 {
+        return None;
+    }
+    const OTRAS: &[&str] = &["formal", "cercan", "amable", "corrig", "mejor", "reescrib", "redact", "tono", "traduc", "ingles", "resum", "lista", "corto", "largo", "explic", "contest", "respond", "palabra", "frase", "solo", "nombre", "parte", "y"];
+    if ws.iter().any(|w| OTRAS.iter().any(|o| w == o || (o.len() > 1 && w.starts_with(o)))) {
+        return None;
+    }
+    let tiene = |p: &str| ws.iter().any(|w| w.starts_with(p));
+    let quitar = ws.iter().any(|w| matches!(w.as_str(), "quita" | "quitale" | "quitalo" | "quitalas" | "quitar" | "sin" | "elimina" | "eliminale" | "borra" | "borrale" | "fuera"));
+    let t = seleccion.trim();
+    // Lo que rodea al texto: comillas de cualquier tipo, paréntesis, signos de pregunta o exclamación.
+    const PARES: &[(char, char)] = &[('"', '"'), ('«', '»'), ('“', '”'), ('\'', '\''), ('‘', '’'), ('(', ')'), ('¿', '?'), ('¡', '!')];
+    let desenvolver = |t: &str, pares: &[(char, char)]| -> Option<String> {
+        let (a, z) = (t.chars().next()?, t.chars().last()?);
+        (t.chars().count() >= 2 && pares.contains(&(a, z))).then(|| t.chars().skip(1).take(t.chars().count() - 2).collect::<String>().trim().to_string())
+    };
+    let sin_punto = |t: &str| t.trim_end_matches(['.', ',', ';', ':']).trim_end().to_string();
+    if tiene("comilla") {
+        let comillas = &PARES[..5];
+        if quitar {
+            return Some(desenvolver(t, comillas).unwrap_or_else(|| t.chars().filter(|c| !matches!(c, '"' | '«' | '»' | '“' | '”')).collect()));
+        }
+        let (a, z) = if tiene("latina") || tiene("angular") { ('«', '»') } else if tiene("simple") { ('\'', '\'') } else { ('"', '"') };
+        let dentro = desenvolver(t, comillas).unwrap_or_else(|| t.to_string());
+        return Some(format!("{a}{dentro}{z}"));
+    }
+    if tiene("parentesis") {
+        if quitar {
+            return Some(desenvolver(t, &[('(', ')')]).unwrap_or_else(|| t.replace(['(', ')'], "")));
+        }
+        return Some(format!("({})", desenvolver(t, &[('(', ')')]).unwrap_or_else(|| t.to_string())));
+    }
+    if tiene("interrogac") || ws.iter().any(|w| w == "pregunta") {
+        if quitar {
+            return Some(desenvolver(t, &[('¿', '?')]).unwrap_or_else(|| t.replace(['¿', '?'], "")));
+        }
+        let dentro = desenvolver(t, &[('¿', '?'), ('¡', '!')]).unwrap_or_else(|| sin_punto(t).trim_end_matches(['?', '!']).to_string());
+        return Some(format!("¿{dentro}?"));
+    }
+    if tiene("exclamac") && !quitar {
+        let dentro = desenvolver(t, &[('¡', '!'), ('¿', '?')]).unwrap_or_else(|| sin_punto(t).trim_end_matches(['?', '!']).to_string());
+        return Some(format!("¡{dentro}!"));
+    }
+    if tiene("mayuscula") && !quitar {
+        // «con mayúscula al principio», «la primera en mayúscula»: solo la primera letra.
+        if tiene("principio") || tiene("inicial") || tiene("primera") || tiene("empie") {
+            let mut c = t.chars();
+            return c.next().map(|p| p.to_uppercase().chain(c).collect());
+        }
+        return Some(t.to_uppercase());
+    }
+    None
+}
+
 /// Aplica `orden` (lo dicho) a `seleccion` con la IA local. `Err` con un mensaje para la Flow bar.
 pub fn ejecutar(settings: &Settings, seleccion: &str, orden: &str) -> Result<String, String> {
     ejecutar_con_plazo(settings, seleccion, orden, PLAZO)
@@ -241,6 +313,9 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
     }
     if ord.is_empty() {
         return Err("No se oyó ninguna orden.".into());
+    }
+    if let Some(r) = formato_codigo(sel, ord) {
+        return Ok(r);
     }
     let t = tipo(ord);
     // Una orden que solo pide algo contable («quita las muletillas», «ponlo en minúsculas», «sin
@@ -302,6 +377,36 @@ mod tests {
 
     fn ajustes(url: &str) -> Settings {
         Settings { ollama_url: url.into(), ..Settings::default() }
+    }
+
+    /// 2.3.4: las órdenes de formato las hace el código (el juez rechazaba «ponlo entre comillas»).
+    #[test]
+    fn ordenes_de_formato_sin_ia() {
+        let f = |sel: &str, o: &str| formato_codigo(sel, o);
+        assert_eq!(f("Hola qué tal", "ponlo entre comillas").as_deref(), Some("\"Hola qué tal\""));
+        assert_eq!(f("Hola qué tal", "Pon entre comillas.").as_deref(), Some("\"Hola qué tal\""));
+        assert_eq!(f("Hola qué tal", "entre comillas latinas").as_deref(), Some("«Hola qué tal»"));
+        assert_eq!(f("\"Hola qué tal\"", "quítale las comillas").as_deref(), Some("Hola qué tal"));
+        assert_eq!(f("«Hola»", "ponlo entre comillas").as_deref(), Some("\"Hola\""), "no dobla las comillas");
+        assert_eq!(f("Hola qué tal", "entre paréntesis").as_deref(), Some("(Hola qué tal)"));
+        assert_eq!(f("vienes mañana.", "ponlo en pregunta").as_deref(), Some("¿vienes mañana?"));
+        assert_eq!(f("qué bien.", "con exclamaciones").as_deref(), Some("¡qué bien!"));
+        assert_eq!(f("hola marta", "ponlo en mayúsculas").as_deref(), Some("HOLA MARTA"));
+        assert_eq!(f("hola marta", "con mayúscula al principio").as_deref(), Some("Hola marta"));
+        // Lo que pide algo más va a la IA.
+        assert_eq!(f("Hola qué tal", "ponlo entre comillas y más formal"), None);
+        assert_eq!(f("Hola Roski", "pon entre comillas la palabra Roski"), None);
+        assert_eq!(f("Hola qué tal", "hazlo más formal"), None);
+        assert_eq!(f("Hola qué tal", "tradúcelo al inglés"), None);
+    }
+
+    #[test]
+    fn el_juez_acepta_cambios_solo_de_signos() {
+        // La IA pone comillas: mismas palabras, pero es lo pedido.
+        assert_eq!(revisar(Tipo::Reescribir, "Hola qué tal", "pon comillas a la frase de antes", "\"Hola qué tal\"").as_deref(), Ok("\"Hola qué tal\""));
+        // Sin cambio de verdad sigue siendo un fallo.
+        assert!(revisar(Tipo::Reescribir, "Hola qué tal", "pon comillas a la frase de antes", "Hola qué tal").is_err());
+        assert!(revisar(Tipo::Reescribir, "Hola qué tal", "hazlo más formal", "Hola qué tal").is_err());
     }
 
     #[test]
