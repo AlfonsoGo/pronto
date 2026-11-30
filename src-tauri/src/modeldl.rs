@@ -544,7 +544,7 @@ pub fn start(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
 
 // ------------------------------------------------------------ Whisper (Contrato v13)
 
-const WHISPER_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+const WHISPER_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1";
 const WHISPER_EVENT: &str = "whisper://progress";
 /// Id del modelo de Whisper que se está bajando (uno a la vez).
 static WHISPER_DL: Mutex<Option<String>> = Mutex::new(None);

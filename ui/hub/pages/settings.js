@@ -105,6 +105,7 @@ function measured(m) {
     : d.reu != null ? t('{w} % de errores en audios de prueba', { w: pct(d.reu) }) : t('errores sin medir');
   return d.frase ? `${errs} · ${t('{s} por frase', { s: d.frase })}` : errs;
 }
+let lastModelErr = null;
 function engineInUse(s) {
   return (s.asrEngine || 'whisper') === 'whisper' ? (s.whisperModel || 'medium') : 'parakeet';
 }
@@ -112,14 +113,17 @@ function modelRow(m, s) {
   const chosen = engineInUse(s) === m.id;
   const loaded = chosen && (state.engine.active || s.asrEngine || 'whisper') === (m.id === 'parakeet' ? 'parakeet' : 'whisper');
   const present = m.id === 'parakeet' ? !!(state.model && state.model.complete) : m.present;
-  const busy = asrDl && asrDl.file === m.file && (asrDl.state === 'downloading' || asrDl.state === 'verifying');
+  // Parakeet baja por `model://progress` (state.model), no por `whisper://progress`: sin esto el botón no daba señal (Mac, 30-nov).
+  const pk = m.id === 'parakeet' && state.model && state.model.downloading
+    ? { state: state.model.state, overallPercent: state.model.overallPercent } : null;
+  const busy = pk || (asrDl && asrDl.file === m.file && (asrDl.state === 'downloading' || asrDl.state === 'verifying') ? asrDl : null);
   const where = m.cpu ? 'CPU' : t('tarjeta gráfica ({g} GB)', { g: m.minVramGb });
   const meta = `${m.mb >= 1000 ? (m.mb / 1000).toFixed(1).replace('.', ',') + ' GB' : m.mb + ' MB'} · ${where} · ${measured(m)}`;
   let control;
   if (chosen) control = state.engine.loading || switching ? `<span class="badge vio"><i class="dot pulse"></i>${esc(t('Cargando…'))}</span>`
     : `<span class="badge ok"><i class="dot"></i>${esc(loaded ? t('En uso') : t('Elegido'))}</span>`;
   else if (!m.cpu && !m.available) control = `<span class="muted" title="${esc(m.reason || '')}">${esc(t('No cabe en este PC'))}</span>`;
-  else if (busy) control = `<span class="muted">${esc(asrDl.state === 'verifying' ? t('Comprobando…') : t('Descargando… {p} %', { p: asrDl.overallPercent || 0 }))}</span>`;
+  else if (busy) control = `<span class="muted">${esc(busy.state === 'verifying' ? t('Comprobando…') : t('Descargando… {p} %', { p: busy.overallPercent || 0 }))}</span>`;
   else if (!present) control = `<button class="btn btn-secondary btn-sm" data-act="dl-model" data-id="${esc(m.id)}" ${asrOpts && asrOpts.downloading ? 'disabled' : ''}>${icon('download', 14)}${esc(t('Descargar'))}</button>`;
   // Con una carga en marcha, «Usar» de todas las filas queda apagado: cada clic más lanzaba otra carga
   // del modelo (+670 MB cada una) (rompedor 22-oct-c, carga BAJA 1).
@@ -542,6 +546,13 @@ export function openSettings(tab = 'general', opts = {}) {
       if (!state.engine.loading) switching = false;
       const c = $('.set-eng', ctl.el); if (c) c.innerHTML = engineChip();
       const d = $('#eng-chip', body); if (d) d.innerHTML = engineChip();
+      paintEngine(body);
+    }
+    else if (what === 'model') {
+      // Avance y error de la descarga de Parakeet: antes no repintaba y un fallo quedaba mudo (Mac, 30-nov).
+      const m = state.model || {};
+      if (m.state === 'error' && m.error && m.error !== lastModelErr) toast(m.error, { kind: 'err' });
+      lastModelErr = m.state === 'error' ? m.error : null;
       paintEngine(body);
     }
   });
