@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-pub const BASE_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main";
+pub const BASE_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78";
 
 pub struct ModelFile {
     pub name: &'static str,
@@ -682,7 +682,7 @@ mod tests {
             assert!(f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", f.name);
             assert!(f.size > 0);
         }
-        assert!(BASE_URL.starts_with("https://huggingface.co/") && BASE_URL.ends_with("/resolve/main"));
+        assert!(BASE_URL.starts_with("https://huggingface.co/") && BASE_URL.contains("/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78"));
     }
 
     #[cfg(target_os = "macos")]
