@@ -29,7 +29,7 @@ export function problemasDelInstalador(buf, version) {
  * Defender, avisa y no frena (lo dice el texto).
  */
 export function analisisDefender(file) {
-  const mp = path.join(process.env.ProgramFiles || 'C:\Program Files', 'Windows Defender', 'MpCmdRun.exe');
+  const mp = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Windows Defender', 'MpCmdRun.exe');
   if (process.platform !== 'win32' || !existsSync(mp)) return { aviso: 'sin Windows Defender aquí: analízalo en un Windows antes de subir' };
   const r = spawnSync(mp, ['-Scan', '-ScanType', '3', '-File', path.resolve(file), '-DisableRemediation'], { encoding: 'utf8', timeout: 10 * 60_000 });
   const salida = `${r.stdout ?? ''}${r.stderr ?? ''}`;
