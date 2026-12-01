@@ -126,16 +126,26 @@ impl Drop for Recorder {
     }
 }
 
+/// Lo que ve el usuario cuando el micrófono falla: qué hacer, sin el texto técnico de cpal/CoreAudio
+/// (que salía en inglés: «An error unknown to the coreaudio-rs API occurred», Mac virtual 1-dic).
+const MIC_AYUDA: &str = "Conecta un micrófono o elige otro en Configuración.";
+
+/// Apunta el detalle técnico en el registro de errores y devuelve el aviso para el usuario.
+fn fallo_mic(paso: &str, e: &dyn std::fmt::Display) -> String {
+    crate::errlog::error("audio", format!("no se pudo {paso} el micrófono: {e}"));
+    MIC_AYUDA.into()
+}
+
 fn run(mic: Option<String>, on_level: LevelFn, stop_rx: crossbeam_channel::Receiver<()>, ready_tx: Sender<Result<Tap, String>>) -> Vec<f32> {
     let host = cpal::default_host();
     let Some(device) = pick_device(&host, mic.as_deref()) else {
-        let _ = ready_tx.send(Err("No se encontró ningún micrófono".into()));
+        let _ = ready_tx.send(Err(MIC_AYUDA.into()));
         return Vec::new();
     };
     let config = match device.default_input_config() {
         Ok(c) => c,
         Err(e) => {
-            let _ = ready_tx.send(Err(format!("No se pudo abrir el micrófono: {e}")));
+            let _ = ready_tx.send(Err(fallo_mic("abrir", &e)));
             return Vec::new();
         }
     };
@@ -157,12 +167,12 @@ fn run(mic: Option<String>, on_level: LevelFn, stop_rx: crossbeam_channel::Recei
     let stream = match built {
         Ok(s) => s,
         Err(e) => {
-            let _ = ready_tx.send(Err(format!("No se pudo abrir el micrófono: {e}")));
+            let _ = ready_tx.send(Err(fallo_mic("abrir", &e)));
             return Vec::new();
         }
     };
     if let Err(e) = stream.play() {
-        let _ = ready_tx.send(Err(format!("No se pudo iniciar la captura: {e}")));
+        let _ = ready_tx.send(Err(fallo_mic("iniciar la captura", &e)));
         return Vec::new();
     }
     let _ = ready_tx.send(Ok(Tap { buf: buf.clone(), rate }));

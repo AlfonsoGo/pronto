@@ -338,7 +338,10 @@ export function openSettings(tab = 'general', opts = {}) {
   // 2.3.4 (ADR 0002): sin código fijo (uno al azar nuevo cada día), así que apagar no pide confirmar nada.
   async function changeUsage(enabled) {
     try { await setUsageStats(enabled); } catch (_) { /* ya avisado */ }
+    // El interruptor está al final de Privacidad: repintar sin guardar el scroll subía la página (Mac virtual, 1-dic).
+    const y = body.scrollTop;
     renderTab();
+    body.scrollTop = y;
   }
 
   function renderTab() {
