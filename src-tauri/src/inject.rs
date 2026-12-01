@@ -695,16 +695,30 @@ pub fn ctrl_c_peligroso(exe: &str) -> bool {
         "datagrip64.exe", "studio64.exe", "sublime_text.exe", "zed.exe",
         // El Explorador copia archivos.
         "explorer.exe",
+        // Mac (nombre del ejecutable, sin .exe): terminales, hojas de cálculo, editores y el Finder.
+        "terminal", "iterm2", "ghostty", "alacritty", "kitty", "wezterm-gui", "warp", "hyper", "tabby",
+        "microsoft excel", "numbers", "code", "cursor", "windsurf", "zed", "xcode", "sublime text", "finder",
     ];
     let e = exe.trim().to_lowercase();
     APPS.contains(&e.as_str())
 }
 
+/// ¿Es un navegador? (Windows: el .exe; Mac: el nombre del ejecutable.) Las apps web como Google Docs
+/// dibujan el texto a su manera y el navegador no deja ver su selección (BELTR-PRT-61).
+pub fn es_navegador(exe: &str) -> bool {
+    const NAVEGADORES: &[&str] = &[
+        "chrome", "google chrome", "msedge", "microsoft edge", "firefox", "brave", "brave browser", "opera", "opera gx",
+        "vivaldi", "arc", "safari", "zen", "chromium", "comet", "dia", "thorium", "librewolf", "waterfox", "floorp",
+    ];
+    let e = exe.trim().to_lowercase();
+    let e = e.strip_suffix(".exe").unwrap_or(&e);
+    NAVEGADORES.contains(&e)
+}
+
 /// Copia la selección de la app con foco con un Ctrl+C y devuelve el portapapeles del usuario tal como
 /// estaba, enseguida (2.3.4: la Orden por voz en apps que no dejan ver la selección, como el Bloc de
-/// notas de Windows 11). `None` si no había selección (el Ctrl+C no cambió el portapapeles en `espera`),
+/// notas de Windows 11 o Google Docs; en Mac, con Cmd+C). `None` si no había selección (el Ctrl+C no cambió el portapapeles en `espera`),
 /// si las teclas del atajo siguen pulsadas o si hay un pegado a medias de devolver el portapapeles.
-#[cfg(windows)]
 pub fn copiar_seleccion(espera: Duration) -> Option<String> {
     // Un pegado anterior aún tiene que devolver el portapapeles del usuario: no se toca.
     if PENDING.lock().is_some() {
@@ -736,8 +750,4 @@ pub fn copiar_seleccion(espera: Duration) -> Option<String> {
     texto
 }
 
-#[cfg(not(windows))]
-pub fn copiar_seleccion(_espera: Duration) -> Option<String> {
-    None
-}
 

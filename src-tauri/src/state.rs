@@ -952,9 +952,10 @@ impl Controller {
         let lectura = pendiente.and_then(|p| p.esperar());
         let pistas = pistas_de(&settings, lectura.as_ref());
         let seleccion = seleccion_para_orden(&settings, lectura.as_ref()).or_else(|| {
-            // La app no deja ver la selección (Bloc de notas de Windows 11, Edit clásico): se copia con un
-            // Ctrl+C y el portapapeles vuelve como estaba. Sin selección, el Ctrl+C no hace nada y se dicta.
-            puede_copiar_seleccion(&settings, lectura.as_ref(), &target.exe).then(|| inject::copiar_seleccion(ESPERA_COPIA)).flatten()
+            // La app no deja ver la selección (Bloc de notas de Windows 11, Edit clásico, Google Docs en el
+            // navegador): se copia con Ctrl+C (Cmd+C en Mac) y el portapapeles vuelve como estaba. Sin
+            // selección, la copia no hace nada y se dicta.
+            puede_copiar_seleccion(&settings, lectura.as_ref(), &target.exe, duration_ms).then(|| inject::copiar_seleccion(ESPERA_COPIA)).flatten()
         });
         if let Some(seleccion) = seleccion {
             // Orden por voz: lo dicho se aplica a la selección y el resultado espera Enter (regla 7).
@@ -1262,12 +1263,22 @@ fn pistas_de(settings: &Settings, lectura: Option<&contexto::Lectura>) -> Vec<St
 /// portapapeles. Solo se espera entero sin selección, y solo en apps que no dejan ver la selección.
 const ESPERA_COPIA: Duration = Duration::from_millis(120);
 
-/// ¿Se puede copiar la selección con Ctrl+C para una Orden por voz? Solo si la app NO contestó sobre la
-/// selección (un campo sin texto accesible; si contestó «no hay», no hay) y el campo no es de
-/// contraseña: sin lectura (contraseña, o no se sabe, o plazo vencido) no se copia nada (regla 1). Nunca
-/// en terminales, hojas de cálculo ni editores de código (`inject::ctrl_c_peligroso`).
-fn puede_copiar_seleccion(settings: &Settings, lectura: Option<&contexto::Lectura>, exe: &str) -> bool {
-    cfg!(windows) && settings.voice_command && lectura.is_some_and(|l| !l.seleccion_sabida && l.seleccion.is_none()) && !inject::ctrl_c_peligroso(exe)
+/// Una orden por voz dura poco («hazlo una lista», «contéstale que el jueves sí»). Solo los dictados
+/// así de cortos pagan la copia de prueba en el navegador (hasta `ESPERA_COPIA` si no hay selección).
+const ORDEN_MAX_MS: i64 = 6000;
+
+/// ¿Se puede copiar la selección con Ctrl+C (Cmd+C en Mac) para una Orden por voz? Solo si el campo
+/// dijo NO ser de contraseña (sin lectura no se copia nada, regla 1), no se vio selección y:
+/// - la app no contestó sobre la selección (Bloc de notas de Windows 11, un Edit clásico), o
+/// - es un navegador y el dictado es corto: Google Docs, Office en la web y otras apps web dibujan el
+///   texto a su manera y el navegador dice «no hay selección» aunque la haya (1-dic-2026, BELTR-PRT-61).
+/// Nunca en terminales, hojas de cálculo ni editores de código (`inject::ctrl_c_peligroso`).
+fn puede_copiar_seleccion(settings: &Settings, lectura: Option<&contexto::Lectura>, exe: &str, duration_ms: i64) -> bool {
+    let Some(l) = lectura else { return false };
+    settings.voice_command
+        && l.seleccion.is_none()
+        && (!l.seleccion_sabida || (inject::es_navegador(exe) && duration_ms <= ORDEN_MAX_MS))
+        && !inject::ctrl_c_peligroso(exe)
 }
 
 /// ¿Es una Orden por voz? Con `voice_command` encendido y texto seleccionado al pulsar el atajo, la
@@ -3338,14 +3349,20 @@ mod nsn_ia_orden {
         s.voice_command = true;
         let ciega = contexto::Lectura { seleccion_sabida: false, ..Default::default() };
         let sabe = contexto::Lectura { seleccion_sabida: true, ..Default::default() };
-        assert_eq!(puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe"), cfg!(windows), "Bloc de notas de Windows 11: se copia");
-        assert!(!puede_copiar_seleccion(&s, None, "Notepad.exe"), "sin lectura (contraseña o no se sabe): no se copia");
-        assert!(!puede_copiar_seleccion(&s, Some(&sabe), "Notepad.exe"), "la app dijo que no hay selección: no se copia");
-        for exe in ["WindowsTerminal.exe", "cmd.exe", "powershell.exe", "EXCEL.EXE", "Code.exe", "explorer.exe"] {
-            assert!(!puede_copiar_seleccion(&s, Some(&ciega), exe), "{exe}: un Ctrl+C ahí hace otra cosa");
+        assert!(puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe", 9000), "Bloc de notas de Windows 11: se copia");
+        assert!(!puede_copiar_seleccion(&s, None, "Notepad.exe", 2000), "sin lectura (contraseña o no se sabe): no se copia");
+        assert!(!puede_copiar_seleccion(&s, Some(&sabe), "Notepad.exe", 2000), "la app dijo que no hay selección: no se copia");
+        // Google Docs en el navegador (BELTR-PRT-61): el navegador dice «no hay» aunque la haya.
+        for exe in ["chrome.exe", "msedge.exe", "firefox.exe", "Google Chrome", "Safari", "Arc"] {
+            assert!(puede_copiar_seleccion(&s, Some(&sabe), exe, 2000), "{exe}: una orden corta prueba a copiar");
+            assert!(!puede_copiar_seleccion(&s, Some(&sabe), exe, 9000), "{exe}: un dictado largo no paga la copia");
+        }
+        for exe in ["WindowsTerminal.exe", "cmd.exe", "powershell.exe", "EXCEL.EXE", "Code.exe", "explorer.exe", "Terminal", "iTerm2", "Microsoft Excel", "Finder"] {
+            assert!(!puede_copiar_seleccion(&s, Some(&ciega), exe, 2000), "{exe}: un Ctrl+C ahí hace otra cosa");
         }
         s.voice_command = false;
-        assert!(!puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe"), "Orden por voz apagada: nada");
+        assert!(!puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe", 2000), "Orden por voz apagada: nada");
+        assert!(!puede_copiar_seleccion(&s, Some(&sabe), "chrome.exe", 2000), "Orden por voz apagada: nada");
     }
 
     fn p_de(x: &[&str]) -> Vec<String> {
