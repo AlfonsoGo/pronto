@@ -85,6 +85,12 @@ mod tests {
         assert_eq!(unified_vram(8 * GIB), 4 * GIB);
         assert_eq!(unified_vram(16 * GIB), 16 * GIB / 3 * 2);
         assert_eq!(unified_vram(2 * GIB), 0);
+    }
+
+    /// Solo en Apple Silicon: el Mac de GitHub de la beta 2.3.4 es Intel y allí `gpu()` es `None`.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn apple_silicon_tiene_gpu_metal() {
         assert!(gpu().is_some_and(|(_, v)| v > 0), "un Mac de Apple Silicon tiene GPU Metal");
     }
 }

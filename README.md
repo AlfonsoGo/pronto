@@ -39,8 +39,9 @@ Flutter, sigue en la rama [`v1-flutter`](https://github.com/AlfonsoGo/pronto/tre
 1. Descarga [`Pronto-Setup.exe`](https://github.com/AlfonsoGo/pronto/releases/latest/download/Pronto-Setup.exe)
    y ejecútalo. El instalador no está firmado: si Windows muestra SmartScreen, pulsa
    «Más información › Ejecutar de todas formas».
-   En Mac (beta, chip M1 o posterior y macOS 13 o más nuevo) descarga `Pronto-…-mac-arm64.dmg` de la
-   [última versión](https://github.com/AlfonsoGo/pronto/releases/latest). Como no está firmado por Apple:
+   En Mac (beta, solo Mac con procesador Intel y macOS 13 o más nuevo; en Apple Silicon —M1, M2, M3…— aún no está
+   probado) descarga [`Pronto-mac-x64.dmg`](https://github.com/AlfonsoGo/pronto/releases/latest/download/Pronto-mac-x64.dmg)
+   (en cada versión también sale como `Pronto-<versión>-mac-x64.dmg`). Como no está firmado por Apple:
    1. Abre el `.dmg` y arrastra Pronto a Aplicaciones.
    2. En Aplicaciones, haz clic derecho (o Control + clic) sobre Pronto y elige «Abrir».
    3. En el aviso, pulsa «Abrir» otra vez. Solo hace falta la primera vez.

@@ -8,7 +8,7 @@ hoy, qué ve quien lo instala y qué haría falta para que lo vea como cualquier
 | Pieza | Cómo está |
 |---|---|
 | Dónde se construye | En un Mac de GitHub (`.github/workflows/mac.yml`), gratis en repos públicos. |
-| Qué sale | `Pronto-<versión>-mac-arm64.dmg`, solo para chips M (decisión D4). |
+| Qué sale | `Pronto-<versión>-mac-x64.dmg` y el mismo con nombre fijo `Pronto-mac-x64.dmg` (enlace de la web: `releases/latest/download/Pronto-mac-x64.dmg`). Beta solo para Mac Intel (x64) desde la 2.3.4; Apple Silicon (chips M) aún no está probado. |
 | Cuándo | A mano (Actions → «Pronto para Mac» → Run workflow) o al publicar una release, junto al `.exe`. |
 | Firma | Certificado propio autofirmado (`scripts/mac/crear-certificado.sh`), guardado como secreto de GitHub. Sin secreto, firma ad-hoc. |
 | Notarización | No. |
