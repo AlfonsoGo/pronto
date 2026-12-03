@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
 #[cfg(target_os = "macos")]
 pub use crate::mac::inject::{app_info_of, foreground_app, foreground_window, send_key_events, send_keys};
@@ -678,41 +678,87 @@ pub fn capture_selection() -> Result<String, String> {
         }
     }
 }
-/// Apps en las que un Ctrl+C sin selección hace algo: en una terminal corta el programa en marcha; en
-/// Excel copia la celda; en los editores de código copia la línea entera (y parecería una selección).
-/// Ahí la Orden por voz solo funciona si la app deja ver la selección (UI Automation).
+/// Apps en las que un Ctrl+C (Cmd+C en Mac) de prueba hace daño aunque luego se descarte: en una
+/// terminal (también la que llevan dentro VS Code, JetBrains, T3 Code…) corta el programa en marcha; en
+/// Excel copia la celda; en el Explorador, archivos; en un escritorio remoto va al otro equipo; en un
+/// gestor de contraseñas copia la contraseña (regla 1). Ahí la Orden por voz solo funciona si la app deja
+/// ver la selección (UI Automation). Los editores que copian la línea sin selección (Sublime, Notepad++,
+/// Obsidian…) SÍ se prueban: si lo copiado no era una selección, la puerta `orden::parece_orden` hace
+/// que un dictado normal se pegue como dictado (BELTR-PRT-74).
 pub fn ctrl_c_peligroso(exe: &str) -> bool {
     const APPS: &[&str] = &[
         // Terminales.
         "windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe",
         "wsl.exe", "bash.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe", "putty.exe", "kitty.exe", "hyper.exe",
-        "tabby.exe", "warp.exe", "mobaxterm.exe", "termius.exe",
+        "tabby.exe", "warp.exe", "mobaxterm.exe", "termius.exe", "wave.exe", "ghostty.exe", "conemu.exe", "conemu64.exe",
+        "cmder.exe", "securecrt.exe", "xshell.exe", "kitty_portable.exe", "ssh.exe",
+        // Emacs: Ctrl+C es una tecla de prefijo.
+        "emacs.exe", "runemacs.exe",
         // Hojas de cálculo.
         "excel.exe", "scalc.exe", "soffice.bin",
-        // Editores de código (Ctrl+C sin selección copia la línea).
-        "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "devenv.exe", "idea64.exe", "pycharm64.exe",
+        // Editores y apps con una terminal dentro (el Ctrl+C con la terminal delante corta el programa).
+        "code.exe", "code - insiders.exe", "vscodium.exe", "cursor.exe", "windsurf.exe", "trae.exe", "kiro.exe",
+        "antigravity.exe", "positron.exe", "azuredatastudio.exe", "devenv.exe", "idea64.exe", "pycharm64.exe",
         "rider64.exe", "webstorm64.exe", "clion64.exe", "goland64.exe", "rustrover64.exe", "phpstorm64.exe",
-        "datagrip64.exe", "studio64.exe", "sublime_text.exe", "zed.exe",
+        "datagrip64.exe", "studio64.exe", "zed.exe", "docker desktop.exe", "gitkraken.exe", "t3 code.exe",
+        "t3 code (nightly).exe", "orca.exe",
         // El Explorador y otros gestores de archivos copian archivos.
         "explorer.exe", "totalcmd.exe", "totalcmd64.exe", "dopus.exe", "xyplorer.exe", "onecommander.exe", "files.exe",
         // Escritorios remotos y máquinas virtuales: el Ctrl+C va al otro equipo.
         "mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware.exe", "vmware-vmx.exe", "virtualboxvm.exe", "vncviewer.exe",
-        "tvnviewer.exe", "anydesk.exe", "teamviewer.exe", "rustdesk.exe", "parsecd.exe",
+        "tvnviewer.exe", "anydesk.exe", "teamviewer.exe", "rustdesk.exe", "parsecd.exe", "wfica32.exe", "cdviewer.exe",
+        "rdcman.exe", "mremoteng.exe", "royalts.exe", "vmware-view.exe", "windowssandbox.exe", "windowssandboxclient.exe",
+        // Consolas de programación: Ctrl+C sin selección corta lo que se está ejecutando.
+        "powershell_ise.exe", "pythonw.exe", "matlab.exe",
         // Gestores de contraseñas: un Ctrl+C copia la contraseña de la entrada elegida (regla 1).
         "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "dashlane.exe", "enpass.exe", "nordpass.exe",
-        // La Calculadora copia el resultado.
-        "calculatorapp.exe", "calc.exe",
-        // Mac (nombre del ejecutable, sin .exe): terminales, hojas de cálculo, editores y el Finder.
-        "terminal", "iterm2", "ghostty", "alacritty", "kitty", "wezterm-gui", "warp", "hyper", "tabby",
-        "microsoft excel", "numbers", "code", "cursor", "windsurf", "zed", "xcode", "sublime text", "finder",
-        "soffice", "libreoffice",
-        // Mac: escritorios remotos, máquinas virtuales, gestores de contraseñas y la Calculadora.
+        "proton pass.exe", "keeperpasswordmanager.exe", "roboform.exe", "pwsafe.exe", "keeweb.exe",
+        // Mac (nombre del ejecutable, sin .exe): terminales, hojas de cálculo, apps con terminal y el Finder.
+        "terminal", "iterm2", "ghostty", "alacritty", "kitty", "wezterm-gui", "warp", "hyper", "tabby", "wave",
+        "microsoft excel", "numbers", "soffice", "libreoffice", "finder",
+        "code", "code - insiders", "vscodium", "codium", "cursor", "windsurf", "trae", "kiro", "antigravity", "positron",
+        "azure data studio", "zed", "idea", "pycharm", "webstorm", "rider", "goland", "clion", "phpstorm", "rustrover",
+        "datagrip", "studio", "android studio", "docker desktop", "gitkraken", "t3 code", "t3 code (nightly)", "orca",
+        // Mac: escritorios remotos, máquinas virtuales y gestores de contraseñas.
         "windows app", "microsoft remote desktop", "screen sharing", "teamviewer", "anydesk", "rustdesk", "parsec",
-        "parallels desktop", "prl_client_app", "vmware fusion", "utm", "virtualboxvm", "1password", "1password 7",
-        "keepassxc", "bitwarden", "passwords", "keychain access", "calculator",
+        "parsecd", "parallels desktop", "prl_client_app", "vmware fusion", "utm", "virtualboxvm", "1password",
+        "1password 7", "keepassxc", "bitwarden", "passwords", "keychain access", "strongbox", "macpass", "keepassium",
+        "proton pass", "enpass", "nordpass", "dashlane", "keeper password manager",
     ];
     let e = exe.trim().to_lowercase();
     APPS.contains(&e.as_str())
+}
+
+/// ¿La ventana es una consola, sea cual sea el programa de dentro? En la consola clásica de Windows
+/// (conhost) el dueño de la ventana es el programa que corre en ella (`ssh.exe`, `python.exe`,
+/// `claude.exe`…), así que el nombre no basta: un Ctrl+C ahí corta el programa (2.3.5, BELTR-PRT-74).
+/// Se mira la clase de la ventana: conhost, la pseudoconsola, Windows Terminal, ConEmu y mintty.
+#[cfg(windows)]
+pub fn ventana_de_consola(ventana: isize) -> bool {
+    if ventana == 0 {
+        return false;
+    }
+    let mut buf = [0u16; 128];
+    // SAFETY: el búfer vive durante la llamada; una ventana que ya no existe devuelve 0.
+    let n = unsafe { GetClassNameW(HWND(ventana as *mut core::ffi::c_void), &mut buf) };
+    if n <= 0 {
+        return false;
+    }
+    let clase = String::from_utf16_lossy(&buf[..n as usize]);
+    es_clase_de_consola(&clase)
+}
+
+#[cfg(not(windows))]
+pub fn ventana_de_consola(_ventana: isize) -> bool {
+    // En Mac, Cmd+C en una terminal copia y no corta nada; las terminales van por nombre igualmente.
+    false
+}
+
+/// Clases de ventana de consola (Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn es_clase_de_consola(clase: &str) -> bool {
+    const CLASES: &[&str] = &["ConsoleWindowClass", "PseudoConsoleWindow", "CASCADIA_HOSTING_WINDOW_CLASS", "VirtualConsoleClass", "mintty", "PuTTY"];
+    CLASES.iter().any(|c| c.eq_ignore_ascii_case(clase))
 }
 
 /// Copia la selección de la app con foco con un Ctrl+C y devuelve el portapapeles del usuario tal como

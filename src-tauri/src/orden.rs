@@ -81,6 +81,97 @@ pub fn tipo(orden: &str) -> Tipo {
     Tipo::Reescribir
 }
 
+/// ¿Lo dicho parece una orden sobre un texto («hazlo una lista», «más formal», «tradúcelo al inglés»,
+/// «contéstale que mañana no puedo», «es para mi jefe, que suene seguro», «make it a list»)? Puerta de la
+/// 2.3.5 (BELTR-PRT-74) para la selección que solo se vio con un Ctrl+C de prueba: en Sublime u Obsidian
+/// ese Ctrl+C copia la línea aunque no haya selección, y un dictado normal («mañana te llamo») no puede
+/// acabar como una orden sobre esa línea. Solo para dictados cortos (`MAX_PALABRAS_ORDEN`): una orden
+/// dura poco. Si se equivoca hacia el «no», pasa lo de la 2.3.4 (lo dicho se pega como dictado); si se
+/// equivoca hacia el «sí», la orden solo se pega con Enter y lo dicho queda además en el historial.
+/// `estricta`: lo copiado parece una línea entera copiada sin selección ([`parece_linea_copiada`]); ahí un
+/// imperativo de tarea suelto («pon la lavadora», «corrige el bug») es una nota dictada, no una orden: hace
+/// falta el pronombre («ponlo»), un verbo que solo se usa sobre textos («resume», «tradúcelo») o una
+/// fórmula de orden («más formal», «en inglés», «que suene…»).
+pub fn parece_orden(dicho: &str, estricta: bool) -> bool {
+    // Verbos que solo se dicen sobre un texto: valen solos también con la puerta estricta.
+    const VERBOS_TEXTO: &[&str] = &[
+        "resume", "acorta", "alarga", "amplia", "traduce", "reescribe", "reformula", "simplifica", "sintetiza", "condensa",
+        "enumera", "formatea", "suaviza", "parafrasea", "sustituye", "reemplaza", "tutea", "puntua",
+    ];
+    // Verbos de orden que también sirven para una tarea («pon la lavadora»): solos, solo con la puerta generosa.
+    const VERBOS: &[&str] = &[
+        "haz", "pon", "quita", "mete", "convierte", "transforma", "corrige", "revisa", "mejora", "redacta", "escribe",
+        "genera", "contesta", "responde", "trata", "separa", "ordena", "organiza", "divide", "junta", "empieza", "cambia",
+        "anade", "agrega", "elimina", "borra", "explica", "estructura", "agrupa", "limpia", "arregla",
+    ];
+    // Solo cuentan con pronombre: sueltos son palabras de cualquier dictado («di un paseo», «pasa por aquí»).
+    const SOLO_CON_PRONOMBRE: &[&str] = &["di", "da", "pasa", "une", "crea", "lista", "numera"];
+    const PRONOMBRES: &[&str] = &["lo", "la", "los", "las", "le", "les", "me", "melo", "mela", "selo", "sela", "noslo"];
+    // Órdenes en inglés: el verbo al principio.
+    const VERBOS_EN: &[&str] = &[
+        "make", "turn", "translate", "summarize", "summarise", "shorten", "rewrite", "rephrase", "fix", "correct", "reply",
+        "answer", "format", "convert", "simplify", "expand", "list", "bullet", "polish", "proofread", "change", "put",
+    ];
+    // Fórmulas de orden en cualquier sitio de una frase corta.
+    const FRASES: &[&str] = &[
+        " entre comillas ", " entre parentesis ", " en mayusculas ", " en minusculas ", " con mayuscula", " en lista",
+        " en puntos ", " en vinetas ", " en una frase ", " en dos frases ", " en tres frases ", " en tres puntos ",
+        " en un parrafo ", " solo lo importante ", " por puntos ", " en forma de ", " en tono ", " las faltas ",
+        " la ortografia ", " sin muletillas ", " sin emojis ", " con emojis ", " una lista ", " un listado ",
+        " una tabla ", " que lo entienda ", " a list ", " bullet points ", " more formal ", " less formal ",
+        " more casual ", " shorter ", " in english ", " in spanish ", " to english ", " to spanish ",
+    ];
+    const IDIOMAS: &[&str] = &[
+        "ingles", "frances", "espanol", "castellano", "aleman", "italiano", "portugues", "catalan", "euskera", "gallego",
+    ];
+    const ADJETIVOS: &[&str] = &[
+        "formal", "informal", "corto", "corta", "largo", "larga", "amable", "cercano", "cercana", "claro", "clara",
+        "sencillo", "sencilla", "simple", "directo", "directa", "profesional", "educado", "educada", "relajado",
+        "relajada", "serio", "seria", "positivo", "positiva", "breve", "concreto", "concreta", "natural", "cordial",
+        "firme", "seguro", "segura", "divertido", "divertida", "tecnico", "tecnica", "neutro", "neutra", "persuasivo",
+        "persuasiva", "elegante", "suave", "duro", "dura", "contundente", "comprensivo", "comprensiva", "facil",
+        "resumido", "resumida", "ordenado", "ordenada", "bonito", "bonita",
+    ];
+    // Una orden es corta: una frase de más palabras es un dictado.
+    const MAX_PALABRAS_ORDEN: usize = 16;
+    let ws = anclaje::words(dicho);
+    if ws.is_empty() || ws.len() > MAX_PALABRAS_ORDEN {
+        return false;
+    }
+    let n = format!(" {} ", ws.join(" "));
+    let con_pronombre = |w: &str, v: &str| PRONOMBRES.iter().any(|p| w.len() == v.len() + p.len() && w.starts_with(v) && w.ends_with(p));
+    let es_verbo = |w: &str| {
+        VERBOS_TEXTO.iter().any(|v| w == *v || con_pronombre(w, v))
+            || VERBOS.iter().any(|v| (!estricta && w == *v) || con_pronombre(w, v))
+            || SOLO_CON_PRONOMBRE.iter().any(|v| con_pronombre(w, v))
+            || VERBOS_EN.contains(&w)
+    };
+    // El verbo al principio (tras una muletilla: «vale, hazlo una lista», «oye, ponlo en inglés»).
+    let verbo = ws.iter().take(3).any(|w| es_verbo(w));
+    let frase = FRASES.iter().any(|f| n.contains(f));
+    let es_adj = |w: &str| ADJETIVOS.contains(&w) || w == "mas" || w == "menos";
+    // «que suene más positivo», «que quede profesional» (no «que quede claro que no voy»: al final de la frase).
+    let tono = ws.windows(3).enumerate().any(|(i, p)| p[0] == "que" && ["suene", "quede", "sea"].contains(&p[1].as_str()) && es_adj(&p[2]) && i + 5 >= ws.len());
+    // Dónde empieza la orden: tras una muletilla («vale, en inglés», «oye, más formal»).
+    let inicio = usize::from(["vale", "oye", "venga", "pues", "bueno", "porfa", "ok", "okay"].contains(&ws[0].as_str()));
+    // «en inglés», «al francés»: al principio de la orden («hablamos en inglés mañana» no).
+    let idioma = ws.windows(2).enumerate().any(|(i, p)| (p[0] == "en" || p[0] == "al" || p[0] == "a") && IDIOMAS.contains(&p[1].as_str()) && i == inicio);
+    // «más formal», «menos técnico»: al principio o al final («es un whatsapp a un amigo, más relajado»), no
+    // en medio («es más corto el camino por aquí»).
+    let mas_menos = ws.windows(2).enumerate().any(|(i, p)| (p[0] == "mas" || p[0] == "menos") && ADJETIVOS.contains(&p[1].as_str()) && (i == inicio || (i + 2 == ws.len() && ws.len() >= 4)));
+    // «todo en mayúsculas», «lista», «en inglés», «versión corta»: muy corta y con una palabra de orden.
+    let suelta = ws.len() <= 3
+        && ws.iter().any(|w| ["mayusculas", "minusculas", "resumen", "vinetas", "numerada", "formal", "informal", "lista", "listado", "tabla", "version", "ingles", "frances", "list", "bullets", "summary", "shorter", "formal"].contains(&w.as_str()));
+    verbo || frase || tono || idioma || mas_menos || suelta
+}
+
+/// ¿Lo copiado parece una línea entera copiada SIN selección? Sublime, Notepad++, VS Code y otros editores
+/// copian la línea del cursor con su salto de línea al final cuando no hay nada seleccionado.
+pub fn parece_linea_copiada(copiado: &str) -> bool {
+    let sin_salto = copiado.strip_suffix("\r\n").or_else(|| copiado.strip_suffix('\n'));
+    sin_salto.is_some_and(|l| !l.contains('\n'))
+}
+
 /// El idioma al que se traduce, si la orden lo nombra («al inglés», «en francés»).
 fn idioma(orden: &str) -> Option<&'static str> {
     const IDIOMAS: &[(&str, &str)] = &[
@@ -1241,6 +1332,77 @@ pub(crate) fn ejecutar_con_plazo(settings: &Settings, seleccion: &str, orden: &s
         }
     }
     Err(format!("{} {NO_PEGADO}", fallo.unwrap_or_else(|| "La IA no respondió a tiempo.".into())))
+}
+
+#[cfg(test)]
+mod puerta_234_5 {
+    use super::*;
+
+    /// Las órdenes del banco (tests/banco-ordenes/casos.json) y otras de cada día: la puerta generosa
+    /// las deja pasar todas.
+    #[test]
+    fn la_puerta_deja_pasar_las_ordenes() {
+        let ordenes = [
+            "ponlo entre comillas", "mételo entre paréntesis", "conviértelo en pregunta", "ponle signos de exclamación",
+            "todo en mayúsculas", "quítale las comillas", "pásalo a minúsculas", "entre comillas latinas",
+            "empieza con mayúscula", "ponlo más formal", "más cercano, de tú", "corrige las faltas", "quita las muletillas",
+            "hazlo más amable", "trátalo de tú", "dilo de usted", "que suene más positivo", "contéstale que mañana no puedo",
+            "respóndele que se la mando esta tarde", "escribe una respuesta dando las gracias",
+            "contesta que sí, que el montaje va incluido", "dile que sí pero mejor el sábado",
+            "escribe un correo pidiendo una semana más", "redacta un mensaje para la profesora",
+            "genera un aviso para los clientes", "tradúcelo al inglés", "pásalo a inglés", "dilo en francés", "en inglés",
+            "tradúcelo al español", "traduce al inglés", "al inglés, por favor", "hazlo una lista", "ponlo en puntos",
+            "en lista numerada", "hazme un listado", "sepáralo en viñetas", "enuméralos uno debajo de otro",
+            "resúmelo en una frase", "hazlo más corto", "acórtalo a la mitad", "dame solo lo importante", "en dos frases",
+            "resúmelo en tres puntos", "esto va para mi jefe, que suene seguro",
+            "es para un cliente enfadado, que suene comprensivo", "lo voy a poner en LinkedIn, que quede profesional",
+            "se lo mando a mi abuela, que lo entienda fácil", "es un whatsapp a un amigo, más relajado", "más formal",
+            "Haz una lista.", "Vale, hazlo una lista", "Oye, ponlo en inglés", "hazlo más profesional", "más corto",
+            "make it a list", "translate to English", "make it more formal", "lista", "inglés", "mejor en tono formal",
+            "en forma de tabla", "sustituye Juan por Pedro", "versión corta", "vale, en inglés", "oye, más formal",
+        ];
+        let fallan: Vec<&str> = ordenes.iter().copied().filter(|o| !parece_orden(o, false)).collect();
+        assert!(fallan.is_empty(), "órdenes que la puerta no deja pasar: {fallan:?}");
+    }
+
+    /// Con una línea copiada sin selección (Sublime, Notepad++), las órdenes con pronombre o con fórmula siguen
+    /// pasando; los dictados normales, también los imperativos de una lista de tareas, no.
+    #[test]
+    fn la_puerta_estricta_separa_ordenes_de_notas() {
+        for o in ["hazlo una lista", "tradúcelo al inglés", "ponlo más formal", "resúmelo en una frase", "Haz una lista.", "en inglés", "que suene más amable", "contéstale que mañana no puedo", "todo en mayúsculas", "resume", "acórtalo", "corrige las faltas", "make it a list"] {
+            assert!(parece_orden(o, true), "{o}: es una orden");
+        }
+        for d in [
+            "mañana reunión con Marta a las cinco", "vale, luego te llamo", "pon la lavadora", "escribe a Juan para lo del viernes",
+            "pasa a recoger a Lucía", "compra pan y leche", "lista de la compra, queso y tomate", "di un paseo por el puerto",
+            "te paso el informe esta tarde", "ok perfecto, gracias", "llego en diez minutos", "hay que revisar el presupuesto",
+            "el lunes no puedo", "hola, ¿qué tal?", "corrige el bug del login", "redacta el acta de la reunión",
+        ] {
+            assert!(!parece_orden(d, true), "{d}: es un dictado");
+        }
+        // Con la puerta generosa (la app dijo «no hay selección» pero se copió algo), los dictados sin
+        // imperativo tampoco pasan.
+        for d in [
+            "mañana reunión con Marta a las cinco", "vale, luego te llamo", "compra pan y leche", "te paso el informe esta tarde",
+            "di un paseo por el puerto", "lista de la compra, queso y tomate", "la casa de tu madre",
+            "recuerda traer el cargador de tu portátil", "estoy muy seguro de que llegaremos", "hablamos en inglés mañana",
+            "te paso un resumen de la reunión", "quiero que sea una sorpresa", "que quede claro que no voy", "es muy simple",
+            "es más corto el camino por aquí",
+            "ayer estuvimos hablando con el cliente y quiere que lo pongamos más formal en la propuesta del lunes por la tarde",
+        ] {
+            assert!(!parece_orden(d, false), "{d}: es un dictado");
+        }
+        assert!(!parece_orden("", false));
+    }
+
+    #[test]
+    fn linea_copiada_sin_seleccion() {
+        assert!(parece_linea_copiada("    let x = 1;\r\n"));
+        assert!(parece_linea_copiada("- comprar pan\n"));
+        assert!(!parece_linea_copiada("una selección normal"));
+        assert!(!parece_linea_copiada("dos\nlíneas\n"), "varias líneas: se eligieron a mano");
+        assert!(!parece_linea_copiada("línea sin salto"));
+    }
 }
 
 #[cfg(test)]

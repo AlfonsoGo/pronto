@@ -693,13 +693,20 @@ impl Controller {
             (Cmd::Finished { job }, phase) if finish_applies(phase, self.job, job) => {
                 let ready = self.transform_ready.take().and_then(|slot| slot.lock().take());
                 self.transform_cancel = None;
-                if phase == Phase::Polishing && ready.is_none() {
+                // Solo sin otro dictado en marcha: si uno se está pegando, el portapapeles pendiente es suyo y
+                // devolverlo ahora le haría pegar lo de antes (una «orden» que era dictado, 2.3.5).
+                if phase == Phase::Polishing && ready.is_none() && self.st.pendientes.load(Ordering::SeqCst) == 0 {
                     // Transform sin resultado (el error ya se explicó, o el hilo entró en pánico tras
                     // copiar la selección): el portapapeles del usuario vuelve si quedó guardado.
                     inject::restore_pending();
                 }
                 match (finish_next(phase, ready.is_some()), ready) {
                     (Phase::Preview, Some(r)) => self.open_preview(r),
+                    // Una orden o un Transform sin resultado: a reposo, o a «Transcribiendo» si queda un dictado
+                    // en la cola (p. ej. una «orden» que era un dictado y volvió a la cola, 2.3.5).
+                    _ if phase == Phase::Polishing => {
+                        self.reposo();
+                    }
                     _ => {
                         self.phase = Phase::Idle;
                         self.st.liberar();
@@ -951,15 +958,27 @@ impl Controller {
         // El plazo de la lectura (150 ms) ya pasó al soltar (≥ 300 ms): esto no espera.
         let lectura = pendiente.and_then(|p| p.esperar());
         let pistas = pistas_de(&settings, lectura.as_ref());
-        let seleccion = seleccion_para_orden(&settings, lectura.as_ref()).or_else(|| {
-            // La app no deja ver la selección (Bloc de notas de Windows 11, Edit clásico, Google Docs en el
-            // navegador): se copia con Ctrl+C (Cmd+C en Mac) y el portapapeles vuelve como estaba. Sin
-            // selección, la copia no hace nada y se dicta.
-            puede_copiar_seleccion(&settings, lectura.as_ref(), &target.exe, duration_ms).then(|| inject::copiar_seleccion(ESPERA_COPIA)).flatten()
-        });
-        if let Some(seleccion) = seleccion {
+        let seleccion = match seleccion_para_orden(&settings, lectura.as_ref()) {
+            Some(s) => Some((s, Puerta::Ninguna)),
+            // La app no deja ver la selección (Bloc de notas de Windows 11, Sublime, Google Docs, WhatsApp,
+            // Slack…): se copia con Ctrl+C (Cmd+C en Mac) y el portapapeles vuelve como estaba. Sin selección,
+            // la copia no hace nada y se dicta. Si lo copiado no es seguro que sea una selección, lo dicho
+            // tiene que parecer una orden (`Puerta`); si no, se dicta igual.
+            // Nunca en una consola, la reconozca o no por su nombre (el Ctrl+C cortaría el programa).
+            None => (puede_copiar_seleccion(&settings, lectura.as_ref(), &target.exe, duration_ms) && !inject::ventana_de_consola(ventana))
+                .then(|| inject::copiar_seleccion(ESPERA_COPIA))
+                .flatten()
+                .map(|c| {
+                    let puerta = puerta_de(false, &c);
+                    (c, puerta)
+                })
+                // Lo copiado a ciegas con un dictado largo (Sublime copia la línea en cada dictado): una orden
+                // dura poco, así que es un dictado y va directo a la cola, sin transcribir dos veces.
+                .filter(|(_, puerta)| *puerta == Puerta::Ninguna || duration_ms <= ORDEN_MAX_MS),
+        };
+        if let Some((seleccion, puerta)) = seleccion {
             // Orden por voz: lo dicho se aplica a la selección y el resultado espera Enter (regla 7).
-            self.start_orden(samples, duration_ms, seleccion, pistas, target, ventana);
+            self.start_orden(samples, duration_ms, seleccion, puerta, pistas, target, ventana);
             return;
         }
         self.phase = Phase::Processing;
@@ -1062,7 +1081,7 @@ impl Controller {
     /// el resultado para la vista previa, como un Transform: solo se pega con Enter (regla 7). Si falla,
     /// aviso en la Flow bar y no se pega nada; la selección del usuario no se toca (si hubo Ctrl+C para leerla,
     /// el portapapeles ya volvió como estaba).
-    fn start_orden(&mut self, samples: Vec<f32>, duration_ms: i64, seleccion: String, pistas: Vec<String>, target: AppInfo, ventana: isize) {
+    fn start_orden(&mut self, samples: Vec<f32>, duration_ms: i64, seleccion: String, puerta: Puerta, pistas: Vec<String>, target: AppInfo, ventana: isize) {
         self.phase = Phase::Polishing;
         self.st.active.store(true, Ordering::SeqCst);
         emit_state_kind(&self.app, "polishing", None, Some("orden"));
@@ -1080,10 +1099,11 @@ impl Controller {
                 || {
                     let settings = st.settings.read().clone();
                     let oido = std::cell::RefCell::new(None);
-                    let outcome = run_orden_job(
+                    let outcome = run_orden_job_con_puerta(
                         &seleccion,
                         target.display_name(),
                         ventana,
+                        puerta,
                         || {
                             let r = oir_orden(&st, &samples, &pistas);
                             *oido.borrow_mut() = Some(r.clone());
@@ -1091,6 +1111,37 @@ impl Controller {
                         },
                         |sel, dicho| orden::ejecutar(&settings, sel, dicho),
                     );
+                    // No era una orden (2.3.5): lo copiado a ciegas no era una selección o lo dicho era un dictado.
+                    // El audio vuelve a la cola de dictar y se pega como cualquier dictado (regla 5). Se encola
+                    // también si se empezó otro dictado entretanto: la cola los pega en orden.
+                    if matches!(&outcome, Err(f) if f.kind == Some(NO_ES_ORDEN)) {
+                        st.pendientes.fetch_add(1, Ordering::SeqCst);
+                        // Hay un dictado sin guardar: que el actualizador no reinicie Pronto ahora (si un toque
+                        // dejó la app en reposo mientras tanto, `active` se había apagado).
+                        st.active.store(true, Ordering::SeqCst);
+                        let trabajo = Trabajo { samples: samples.clone(), duration_ms, target: target.clone(), ventana, confirmados: None, pulidor: None, job, pistas: pistas.clone() };
+                        match st.cola.send(trabajo) {
+                            Ok(()) => {
+                                eprintln!("[state] no era una orden: se dicta");
+                                if !cancelled.load(Ordering::SeqCst) {
+                                    emit_state(&app, "processing", None);
+                                }
+                                return;
+                            }
+                            Err(_) => {
+                                // Sin cola: abajo se guarda en el historial como una orden fallida.
+                                st.pendientes.fetch_sub(1, Ordering::SeqCst);
+                                st.liberar();
+                            }
+                        }
+                    }
+                    // Una orden que pasó la puerta sobre algo copiado a ciegas puede ser un dictado que la puerta
+                    // tomó por orden: lo dicho queda también en el historial, por si se descarta con Esc (regla 5).
+                    if puerta != Puerta::Ninguna && outcome.is_ok() {
+                        if let Some(item) = guardar_orden_fallida(&st.db, settings.keep_audio_days, &samples, oido.borrow().as_ref(), &target.display_name(), duration_ms) {
+                            let _ = app.emit("dictation://result", item);
+                        }
+                    }
                     let mut guardada = false;
                     if let Err(f) = &outcome {
                         // Regla 5: lo dicho no se pierde aunque la orden falle (p. ej. era un dictado sobre una
@@ -1110,7 +1161,8 @@ impl Controller {
                         Ok(ready) => *slot.lock() = Some(ready),
                         Err(f) => {
                             let epoch = st.ui_epoch.load(Ordering::SeqCst);
-                            let msg = if guardada { format!("{}. Lo que dijiste queda en el historial", f.message) } else { f.message };
+                            let base = if f.message.is_empty() { "No se pudo dictar".to_string() } else { f.message };
+                            let msg = if guardada { format!("{base}. Lo que dijiste queda en el historial") } else { base };
                             end_ui(&app, &st, epoch, "error", Some(msg), f.kind, SETTLE_ERROR);
                         }
                     }
@@ -1925,6 +1977,7 @@ pub(crate) fn nombre_orden(dicho: &str) -> String {
 /// selección con la IA (`orden::ejecutar`). Devuelve lo que irá a la vista previa (nunca se pega aquí:
 /// regla 7) o el error para la Flow bar. La guarda de los Transforms avisa encima del resultado de lo que
 /// trae y no estaba en la selección.
+#[cfg(test)]
 pub(crate) fn run_orden_job(
     seleccion: &str,
     app: String,
@@ -1932,13 +1985,64 @@ pub(crate) fn run_orden_job(
     oir: impl FnOnce() -> Result<String, String>,
     ejecutar: impl FnOnce(&str, &str) -> Result<String, String>,
 ) -> Result<Ready, Failure> {
+    run_orden_job_con_puerta(seleccion, app, ventana, Puerta::Ninguna, oir, ejecutar)
+}
+
+/// Qué se exige a lo dicho para tratarlo como orden (2.3.5, BELTR-PRT-74), según de dónde salió la selección.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Puerta {
+    /// La app enseñó la selección (UI Automation): es una selección de verdad, como en la 2.3.4.
+    Ninguna,
+    /// La selección solo se vio con el Ctrl+C de prueba (la app dijo «no hay» o no deja ver nada): lo dicho
+    /// tiene que parecer una orden; si no, se dicta encima de la selección, como un dictado normal.
+    Generosa,
+    /// Lo copiado parece la línea del cursor copiada sin selección (Sublime, Notepad++…): un imperativo
+    /// suelto es una nota dictada; hace falta una orden clara (`orden::parece_orden(_, true)`).
+    Estricta,
+}
+
+/// La puerta para una selección: `de_la_app` si la enseñó la app; si no, lo copiado con el Ctrl+C de prueba.
+pub(crate) fn puerta_de(de_la_app: bool, copiado: &str) -> Puerta {
+    if de_la_app {
+        Puerta::Ninguna
+    } else if crate::orden::parece_linea_copiada(copiado) {
+        Puerta::Estricta
+    } else {
+        Puerta::Generosa
+    }
+}
+
+/// `kind` de la «orden» que en realidad era un dictado: no se enseña error; el audio vuelve a la cola de
+/// dictar y se pega como cualquier dictado (regla 5: nada se pierde).
+pub(crate) const NO_ES_ORDEN: &str = "no_es_orden";
+
+pub(crate) fn run_orden_job_con_puerta(
+    seleccion: &str,
+    app: String,
+    ventana: isize,
+    puerta: Puerta,
+    oir: impl FnOnce() -> Result<String, String>,
+    ejecutar: impl FnOnce(&str, &str) -> Result<String, String>,
+) -> Result<Ready, Failure> {
     if seleccion.split_whitespace().count() > MAX_TRANSFORM_WORDS {
+        // Lo copiado a ciegas puede ser cualquier cosa (una lista entera): se dicta.
+        if puerta != Puerta::Ninguna {
+            return Err(Failure::new(String::new(), Some(NO_ES_ORDEN)));
+        }
         return Err(Failure::new("Texto demasiado largo para una orden (máx. 1000 palabras); tu texto sigue igual", Some("orden")));
     }
     let dicho = oir().map_err(|e| Failure::new(format!("No se entendió la orden ({e}); tu texto sigue igual"), Some("orden")))?;
     let dicho = dicho.trim();
     if dicho.is_empty() {
         return Err(Failure::new("No se oyó ninguna orden; tu texto sigue igual", Some("orden")));
+    }
+    let es_orden = match puerta {
+        Puerta::Ninguna => true,
+        Puerta::Generosa => crate::orden::parece_orden(dicho, false),
+        Puerta::Estricta => crate::orden::parece_orden(dicho, true),
+    };
+    if !es_orden {
+        return Err(Failure::new(String::new(), Some(NO_ES_ORDEN)));
     }
     let raw = ejecutar(seleccion, dicho).map_err(|e| Failure::new(format!("{e}; tu texto sigue igual"), Some("orden")))?;
     let kind = ollama::transform_kind("Orden por voz", dicho);
@@ -3361,7 +3465,8 @@ mod nsn_ia_orden {
         for exe in [
             "chrome.exe", "msedge.exe", "firefox.exe", "Google Chrome", "Safari", "Arc", "WhatsApp.exe", "slack.exe",
             "ms-teams.exe", "olk.exe", "Notion.exe", "Discord.exe", "WINWORD.EXE", "Telegram.exe", "Obsidian.exe",
-            "Slack", "WhatsApp", "Mail", "Notes", "Microsoft Word", "Pages",
+            "sublime_text.exe", "notepad++.exe", "Slack", "WhatsApp", "Mail", "Notes", "Microsoft Word", "Pages",
+            "Sublime Text", "Xcode",
         ] {
             assert!(puede_copiar_seleccion(&s, Some(&sabe), exe, 2000), "{exe}: una orden corta prueba a copiar");
             assert!(!puede_copiar_seleccion(&s, Some(&sabe), exe, 9000), "{exe}: un dictado largo no paga la copia");
@@ -3369,14 +3474,50 @@ mod nsn_ia_orden {
         for exe in [
             "WindowsTerminal.exe", "cmd.exe", "powershell.exe", "EXCEL.EXE", "Code.exe", "explorer.exe", "mstsc.exe",
             "AnyDesk.exe", "KeePass.exe", "1Password.exe", "Bitwarden.exe", "Terminal", "iTerm2", "Microsoft Excel",
-            "Finder", "Windows App", "1Password", "Passwords",
+            "Finder", "Windows App", "1Password", "Passwords", "T3 Code (Nightly).exe", "Cursor.exe", "idea64.exe",
+            "Docker Desktop.exe", "Proton Pass.exe", "pycharm", "Strongbox",
         ] {
             assert!(!puede_copiar_seleccion(&s, Some(&ciega), exe, 2000), "{exe}: un Ctrl+C ahí hace otra cosa");
             assert!(!puede_copiar_seleccion(&s, Some(&sabe), exe, 2000), "{exe}: tampoco con una orden corta");
         }
+        // La consola clásica tiene como dueño el programa de dentro (ssh.exe, python.exe…): se reconoce por la
+        // clase de la ventana y ahí nunca se copia (`inject::ventana_de_consola`).
+        for clase in ["ConsoleWindowClass", "PseudoConsoleWindow", "CASCADIA_HOSTING_WINDOW_CLASS", "VirtualConsoleClass", "mintty"] {
+            assert!(inject::es_clase_de_consola(clase), "{clase}: es una consola");
+        }
+        for clase in ["Chrome_WidgetWin_1", "Notepad", "PX_WINDOW_CLASS", "ApplicationFrameWindow"] {
+            assert!(!inject::es_clase_de_consola(clase), "{clase}: no es una consola");
+        }
         s.voice_command = false;
         assert!(!puede_copiar_seleccion(&s, Some(&ciega), "Notepad.exe", 2000), "Orden por voz apagada: nada");
         assert!(!puede_copiar_seleccion(&s, Some(&sabe), "chrome.exe", 2000), "Orden por voz apagada: nada");
+    }
+
+    /// 2.3.5 (BELTR-PRT-74): una selección que solo se vio con el Ctrl+C de prueba pasa por la puerta. Si lo
+    /// dicho no parece una orden, no se llama a la IA y vuelve a la cola de dictar (`NO_ES_ORDEN`), sin error.
+    #[test]
+    fn nsn_orden_puerta_un_dictado_nunca_acaba_como_orden_a_ciegas() {
+        assert_eq!(puerta_de(true, "lo que sea\n"), Puerta::Ninguna, "la app enseñó la selección: como en la 2.3.4");
+        assert_eq!(puerta_de(false, "    let x = 1;\r\n"), Puerta::Estricta, "Sublime sin selección copia la línea");
+        assert_eq!(puerta_de(false, "texto elegido"), Puerta::Generosa, "WhatsApp o Sublime: se copió algo a ciegas");
+        // Selecciono «Juan» en Sublime y dicto un nombre: es un dictado, no una orden.
+        let f = run_orden_job_con_puerta("Juan", "Sublime Text".into(), 7, puerta_de(false, "Juan"), || Ok("Pedro Martínez, el de contabilidad".into()), |_, _| panic!("no se llama a la IA")).unwrap_err();
+        assert_eq!(f.kind, Some(NO_ES_ORDEN));
+        let sel = "Queso, tomate, lechuga y pimentón";
+        // Un dictado normal en Sublime con la línea copiada: se dicta, la IA ni se llama.
+        let f = run_orden_job_con_puerta("- tareas de hoy\n", "Sublime Text".into(), 7, Puerta::Estricta, || Ok("pon la lavadora".into()), |_, _| panic!("no se llama a la IA")).unwrap_err();
+        assert_eq!(f.kind, Some(NO_ES_ORDEN));
+        let f = run_orden_job_con_puerta(sel, "WhatsApp".into(), 7, Puerta::Generosa, || Ok("mañana te llamo".into()), |_, _| panic!("no se llama a la IA")).unwrap_err();
+        assert_eq!(f.kind, Some(NO_ES_ORDEN));
+        // Lo copiado a ciegas enorme: se dicta (no un error de «demasiado largo»).
+        let enorme = "palabra ".repeat(MAX_TRANSFORM_WORDS + 5);
+        let f = run_orden_job_con_puerta(&enorme, "WhatsApp".into(), 7, Puerta::Generosa, || panic!("no se transcribe aquí"), |_, _| panic!("no se llama a la IA")).unwrap_err();
+        assert_eq!(f.kind, Some(NO_ES_ORDEN));
+        // Una orden de verdad pasa la puerta y va a la IA.
+        let r = run_orden_job_con_puerta(sel, "WhatsApp".into(), 7, Puerta::Generosa, || Ok("Haz una lista.".into()), |_, _| Ok("- Queso\n- Tomate\n- Lechuga\n- Pimentón".into())).unwrap();
+        assert!(r.text.contains("- Queso"));
+        let r = run_orden_job_con_puerta("- comprar pan y leche\n", "Sublime Text".into(), 7, Puerta::Estricta, || Ok("tradúcelo al inglés".into()), |_, _| Ok("- buy bread and milk".into()));
+        assert!(r.is_ok(), "una orden clara también vale sobre la línea copiada");
     }
 
     fn p_de(x: &[&str]) -> Vec<String> {

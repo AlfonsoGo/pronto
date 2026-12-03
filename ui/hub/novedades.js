@@ -12,17 +12,17 @@ export const WEB = 'pronto.beltranlabs.com';
 export const RELEASES = [
   {
     version: '2.3.5', month: '2026-12',
-    es: { title: 'Órdenes por voz en todas tus apps' },
-    en: { title: 'Voice commands in all your apps' },
+    es: { title: 'Órdenes por voz en casi todas tus apps' },
+    en: { title: 'Voice commands in almost all your apps' },
     highlights: [
       { icon: 'sparkles',
-        probar: { page: 'transforms', hint: { es: 'Selecciona un texto en WhatsApp, Slack o Teams, mantén el atajo de dictar y di «hazlo una lista». Pulsa Enter para pegarlo.', en: 'Select some text in WhatsApp, Slack or Teams, hold the dictation shortcut and say “make it a list”. Press Enter to paste it.' } },
-        es: { t: 'Órdenes por voz en todas tus apps', d: 'Las órdenes sobre un texto seleccionado, como «hazlo una lista», ya funcionan también en WhatsApp, Slack, Teams, Outlook, Notion y Discord. Antes, en esas apps, Pronto escribía la orden en vez de hacerla.', breve: 'las órdenes por voz funcionan en todas tus apps' },
-        en: { t: 'Voice commands in all your apps', d: 'Commands on selected text, like “make it a list”, now also work in WhatsApp, Slack, Teams, Outlook, Notion and Discord. Before, in those apps, Pronto typed the command instead of doing it.', breve: 'voice commands work in all your apps' } },
+        probar: { page: 'transforms', hint: { es: 'Selecciona un texto en WhatsApp, Slack o Sublime, mantén el atajo de dictar y di «hazlo una lista». Pulsa Enter para pegarlo.', en: 'Select some text in WhatsApp, Slack or Sublime, hold the dictation shortcut and say “make it a list”. Press Enter to paste it.' } },
+        es: { t: 'Órdenes por voz en casi todas tus apps', d: 'Las órdenes sobre un texto seleccionado, como «hazlo una lista», ya funcionan también en WhatsApp, Slack, Teams, el Outlook nuevo, Notion, Discord, Sublime y Obsidian. Por seguridad, no en terminales ni en gestores de contraseñas.', breve: 'las órdenes por voz funcionan en casi todas tus apps' },
+        en: { t: 'Voice commands in almost all your apps', d: 'Commands on selected text, like “make it a list”, now also work in WhatsApp, Slack, Teams, the new Outlook, Notion, Discord, Sublime and Obsidian. For safety, not in terminals or password managers.', breve: 'voice commands work in almost all your apps' } },
     ],
     improved: [],
     fixed: [
-      { es: 'Al seleccionar un texto y decir una orden en apps como WhatsApp o Slack, Pronto escribía la orden en vez de aplicarla.', en: 'When you selected some text and said a command in apps like WhatsApp or Slack, Pronto typed the command instead of applying it.' },
+      { es: 'Al seleccionar un texto y decir una orden en apps como WhatsApp, Slack o Sublime, Pronto escribía la orden en vez de aplicarla. Si lo que dices no es una orden, se escribe como siempre.', en: 'When you selected some text and said a command in apps like WhatsApp, Slack or Sublime, Pronto typed the command instead of applying it. If what you say is not a command, it is typed as usual.' },
     ],
   },
   {
