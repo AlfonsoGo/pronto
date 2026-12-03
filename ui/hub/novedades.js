@@ -11,6 +11,21 @@ export const WEB = 'pronto.beltranlabs.com';
 
 export const RELEASES = [
   {
+    version: '2.3.5', month: '2026-12',
+    es: { title: 'Órdenes por voz en todas tus apps' },
+    en: { title: 'Voice commands in all your apps' },
+    highlights: [
+      { icon: 'sparkles',
+        probar: { page: 'transforms', hint: { es: 'Selecciona un texto en WhatsApp, Slack o Teams, mantén el atajo de dictar y di «hazlo una lista». Pulsa Enter para pegarlo.', en: 'Select some text in WhatsApp, Slack or Teams, hold the dictation shortcut and say “make it a list”. Press Enter to paste it.' } },
+        es: { t: 'Órdenes por voz en todas tus apps', d: 'Las órdenes sobre un texto seleccionado, como «hazlo una lista», ya funcionan también en WhatsApp, Slack, Teams, Outlook, Notion y Discord. Antes, en esas apps, Pronto escribía la orden en vez de hacerla.', breve: 'las órdenes por voz funcionan en todas tus apps' },
+        en: { t: 'Voice commands in all your apps', d: 'Commands on selected text, like “make it a list”, now also work in WhatsApp, Slack, Teams, Outlook, Notion and Discord. Before, in those apps, Pronto typed the command instead of doing it.', breve: 'voice commands work in all your apps' } },
+    ],
+    improved: [],
+    fixed: [
+      { es: 'Al seleccionar un texto y decir una orden en apps como WhatsApp o Slack, Pronto escribía la orden en vez de aplicarla.', en: 'When you selected some text and said a command in apps like WhatsApp or Slack, Pronto typed the command instead of applying it.' },
+    ],
+  },
+  {
     version: '2.3.4', month: '2026-11',
     es: { title: 'Números en cifras y órdenes por voz', intro: 'Pronto escribe mejor, entiende órdenes sobre lo que seleccionas y el panel queda más simple: 6 páginas.' },
     en: { title: 'Numbers as digits and voice commands', intro: 'Pronto writes better, understands commands on what you select, and the panel is simpler: 6 pages.' },
