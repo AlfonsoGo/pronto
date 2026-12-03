@@ -693,26 +693,26 @@ pub fn ctrl_c_peligroso(exe: &str) -> bool {
         "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "devenv.exe", "idea64.exe", "pycharm64.exe",
         "rider64.exe", "webstorm64.exe", "clion64.exe", "goland64.exe", "rustrover64.exe", "phpstorm64.exe",
         "datagrip64.exe", "studio64.exe", "sublime_text.exe", "zed.exe",
-        // El Explorador copia archivos.
-        "explorer.exe",
+        // El Explorador y otros gestores de archivos copian archivos.
+        "explorer.exe", "totalcmd.exe", "totalcmd64.exe", "dopus.exe", "xyplorer.exe", "onecommander.exe", "files.exe",
+        // Escritorios remotos y máquinas virtuales: el Ctrl+C va al otro equipo.
+        "mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware.exe", "vmware-vmx.exe", "virtualboxvm.exe", "vncviewer.exe",
+        "tvnviewer.exe", "anydesk.exe", "teamviewer.exe", "rustdesk.exe", "parsecd.exe",
+        // Gestores de contraseñas: un Ctrl+C copia la contraseña de la entrada elegida (regla 1).
+        "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "dashlane.exe", "enpass.exe", "nordpass.exe",
+        // La Calculadora copia el resultado.
+        "calculatorapp.exe", "calc.exe",
         // Mac (nombre del ejecutable, sin .exe): terminales, hojas de cálculo, editores y el Finder.
         "terminal", "iterm2", "ghostty", "alacritty", "kitty", "wezterm-gui", "warp", "hyper", "tabby",
         "microsoft excel", "numbers", "code", "cursor", "windsurf", "zed", "xcode", "sublime text", "finder",
+        "soffice", "libreoffice",
+        // Mac: escritorios remotos, máquinas virtuales, gestores de contraseñas y la Calculadora.
+        "windows app", "microsoft remote desktop", "screen sharing", "teamviewer", "anydesk", "rustdesk", "parsec",
+        "parallels desktop", "prl_client_app", "vmware fusion", "utm", "virtualboxvm", "1password", "1password 7",
+        "keepassxc", "bitwarden", "passwords", "keychain access", "calculator",
     ];
     let e = exe.trim().to_lowercase();
     APPS.contains(&e.as_str())
-}
-
-/// ¿Es un navegador? (Windows: el .exe; Mac: el nombre del ejecutable.) Las apps web como Google Docs
-/// dibujan el texto a su manera y el navegador no deja ver su selección (BELTR-PRT-61).
-pub fn es_navegador(exe: &str) -> bool {
-    const NAVEGADORES: &[&str] = &[
-        "chrome", "google chrome", "msedge", "microsoft edge", "firefox", "brave", "brave browser", "opera", "opera gx",
-        "vivaldi", "arc", "safari", "zen", "chromium", "comet", "dia", "thorium", "librewolf", "waterfox", "floorp",
-    ];
-    let e = exe.trim().to_lowercase();
-    let e = e.strip_suffix(".exe").unwrap_or(&e);
-    NAVEGADORES.contains(&e)
 }
 
 /// Copia la selección de la app con foco con un Ctrl+C y devuelve el portapapeles del usuario tal como
